@@ -5,7 +5,7 @@ import { createFixture } from './fixture.mjs';
 const kfLoginHtml = '<div id="kf_topuser"><a href="login.php">登录 | 注册</a></div><div id="kf_information">会员登录</div><form action="login.php?" name="login"><input name="pwuser"><input type="password" name="pwpwd"></form>';
 const kfGrowthHtml = '<a href="login.php?action=quit">退出</a><a href="kf_growup.php?ok=3&safeid=sample">领取</a>';
 for (const checkOnly of [false, true]) {
-    for (const [html, finalUrl] of [[kfLoginHtml, 'https://bbs.kfpromax.com/login.php'], [kfLoginHtml, 'https://bbs.kfpromax.com/kf_growup.php'], ['', 'https://bbs.kfpromax.com/login.php?forward=growup']]) {
+    for (const [html, finalUrl] of [[kfLoginHtml, 'https://bbs.99gal.com/login.php'], [kfLoginHtml, 'https://bbs.99gal.com/kf_growup.php'], ['', 'https://bbs.99gal.com/login.php?forward=growup']]) {
         let requests = 0;
         const kf = await createFixture({ request: details => {
             requests++;
@@ -20,21 +20,21 @@ for (const checkOnly of [false, true]) {
     }
 }
 const kfPage = await createFixture();
-kfPage.context.location = { hostname: 'bbs.kfpromax.com', href: 'https://bbs.kfpromax.com/login.php', pathname: '/login.php', search: '' };
+kfPage.context.location = { hostname: 'bbs.99gal.com', href: 'https://bbs.99gal.com/login.php', pathname: '/login.php', search: '' };
 kfPage.context.document.documentElement.innerHTML = kfLoginHtml;
 await kfPage.run("siteConfigs.find(s=>s.key==='kfpromax').run(startSignDebugCapture('kfpromax','绯月','page'))");
 assert.equal(kfPage.run("getRawTargetStatus('kfpromax').status"), 'needs-login');
-assert.equal(kfPage.context.location.href, 'https://bbs.kfpromax.com/login.php', '登录页不再跳回成长奖励页');
+assert.equal(kfPage.context.location.href, 'https://bbs.99gal.com/login.php', '登录页不再跳回成长奖励页');
 
 for (const expired of [false, true]) {
     let requests = 0;
     const kf = await createFixture({ fetch: async url => {
         requests++;
         const response = new Response(expired && requests === 2 ? kfLoginHtml : requests === 1 ? kfGrowthHtml : '领取成功');
-        Object.defineProperty(response, 'url', { value: expired && requests === 2 ? 'https://bbs.kfpromax.com/login.php' : url });
+        Object.defineProperty(response, 'url', { value: expired && requests === 2 ? 'https://bbs.99gal.com/login.php' : url });
         return response;
     } });
-    kf.context.location.hostname = 'bbs.kfpromax.com';
+    kf.context.location.hostname = 'bbs.99gal.com';
     await kf.run("runKfpromaxApiSign(startSignDebugCapture('kfpromax','绯月','page-api'))");
     assert.equal(kf.run("getRawTargetStatus('kfpromax').status"), expired ? 'needs-login' : 'success');
     assert.equal(requests, 2, '登录有效正常领取，提交时失效则报告需登录');
