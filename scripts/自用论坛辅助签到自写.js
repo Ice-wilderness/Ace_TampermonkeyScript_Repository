@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【自写】自用论坛辅助签到自写
 // @namespace    bbshelperforme
-// @version      2.25.1
+// @version      2.26.0
 // @description  论坛辅助签到工具 - 支持 limestart 签到控制台、多站独立签到、状态复查与配置备份恢复
 // @author       Ice_wilderness
 // @match        https://www.limestart.cn/*
@@ -12,7 +12,7 @@
 // @match        http*://2dfan.com/*
 // @match        http*://2dfan.org/*
 // @match        http*://www.sl-asmr.com/*
-// @match        http*://bbs.kfpromax.com/*
+// @match        http*://bbs.99gal.com/*
 // @match        http*://dlsjs.com/*
 // @match        http*://laowang.vip/*
 // @match        *://nyt6y.bew2459m.com/*
@@ -28,7 +28,7 @@
 // @connect      feixueacg.org
 // @connect      www.south-plus.net
 // @connect      www.sl-asmr.com
-// @connect      bbs.kfpromax.com
+// @connect      bbs.99gal.com
 // @connect      dlsjs.com
 // @connect      www.galgamex.net
 // @grant        unsafeWindow
@@ -1830,7 +1830,7 @@
 
     async function runKfpromaxApiSign(debugContext, checkOnly = false) {
         const { completeSign, recordTargetStatus } = taskActions(debugContext);
-        const isKfpromaxPage = location.hostname === 'bbs.kfpromax.com';
+        const isKfpromaxPage = location.hostname === 'bbs.99gal.com';
         const decodePageText = (buffer, headers = '') => {
             const encoding = /gbk|gb2312/i.test(headers) ? 'gbk' : 'utf-8';
             try {
@@ -1840,7 +1840,7 @@
             }
         };
         const requestPage = async (url) => {
-            const targetUrl = new URL(url, 'https://bbs.kfpromax.com/').href;
+            const targetUrl = new URL(url, 'https://bbs.99gal.com/').href;
             if (isKfpromaxPage) {
                 const pageFetch = typeof unsafeWindow !== 'undefined' && typeof unsafeWindow.fetch === 'function'
                     ? unsafeWindow.fetch.bind(unsafeWindow)
@@ -1877,7 +1877,7 @@
             }
             return { status: response.status, url: response.finalUrl || targetUrl, text };
         };
-        const growthPage = await requestPage('https://bbs.kfpromax.com/kf_growup.php');
+        const growthPage = await requestPage('https://bbs.99gal.com/kf_growup.php');
         if (isKfpromaxLoginPage(growthPage.text, growthPage.url)) {
             recordTargetStatus('kfpromax', 'needs-login', {
                 stage: 'login',
@@ -3210,10 +3210,10 @@
         },
         {
             name: "绯月",
-            matches: ["bbs.kfpromax.com"],
+            matches: ["bbs.99gal.com"],
             key: "kfpromax",
             dashboard: {
-                url: "https://bbs.kfpromax.com/kf_growup.php",
+                url: "https://bbs.99gal.com/kf_growup.php",
                 openMode: "background",
                 resultMode: "script",
                 note: "支持控制台 API 直签"
