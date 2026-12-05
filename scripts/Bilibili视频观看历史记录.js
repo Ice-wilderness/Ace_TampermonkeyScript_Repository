@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili视频观看历史记录
 // @namespace    Bilibili-video-History
-// @version      4.10.3
+// @version      4.10.4
 // @description  记录 Bilibili 视频观看进度，支持提示或自动续播、原生与 Bilibili Evolved 顶栏标记、分 P 悬停详情与标题刷新、左右贴边隐藏、历史管理、统计、JSON/CSV 导入导出与诊断、官方历史同步及可选 WebDAV 云同步与备份。
 // @author       Ice_wilderness
 // @match        https://www.bilibili.com/video/*
@@ -372,7 +372,7 @@
         .bvh-episode-tag { display: inline-block; flex-shrink: 0; margin-left: 6px; padding: 0 4px; height: 16px; line-height: 16px; border-radius: 4px; color: #fff; font-size: 10px; font-weight: 600; vertical-align: middle; white-space: nowrap; pointer-events: none; }
         .simple-base-item:has(> .bvh-episode-tag) > .title { min-width: 0; overflow: hidden; }
         .simple-base-item > .bvh-episode-tag { margin-left: 6px; margin-right: 0; }
-        .action-list-item-wrap .cover, .action-list-item-wrap .cover-img { position: relative; }
+        .action-list-item-wrap .cover, .action-list-item-wrap .cover-img, .video-pod__item .normal-base-item .cover { position: relative; }
         ${HEADER_POPOVER_COVER_SELECTOR} { position: relative; }
         ${ENDING_RECOMMEND_ITEM_SELECTOR} { position: relative; }
         .bvh-action-list-cover-tag { z-index: 109 !important; }
@@ -7289,10 +7289,23 @@
             return tagEl;
         }
 
-        createPlaylistCoverTag(record) {
+        createPlaylistCoverTag(record, isSmall = false) {
             const tagText = TagStyle.text(record);
             const tagTitle = `${record.status}${record.percent || ''}${record.savedAt ? ` ${record.savedAt}` : ''}`;
-            return UIComponent.createTag(tagText, tagTitle, `bvh-tag ${this.getRecordTagColorClass(record)} bvh-action-list-cover-tag`);
+            return UIComponent.createTag(tagText, tagTitle, `bvh-tag ${this.getRecordTagColorClass(record)}${isSmall ? ' bvh-tag-small' : ''} bvh-action-list-cover-tag`);
+        }
+
+        getPlaylistCoverTarget(el) {
+            if (!el) return null;
+            const cover = el.matches(ACTION_LIST_ITEM_SELECTOR)
+                ? el.querySelector('.cover')
+                : el.querySelector('.normal-base-item .cover');
+            if (!cover) return null;
+            const coverImg = cover.querySelector('.cover-img');
+            if (coverImg && coverImg.tagName !== 'IMG' && coverImg.tagName !== 'PICTURE') {
+                return coverImg;
+            }
+            return cover;
         }
 
         getRelatedKeysCached(bvBase) {
@@ -7330,21 +7343,26 @@
 
             let record = StorageManager.getRecord(item.key);
             const isActionListItem = el.matches(ACTION_LIST_ITEM_SELECTOR);
+            const isCoverPlaylistItem = isActionListItem
+                || (el.matches('.video-pod__item[data-key]') && !!el.querySelector('.normal-base-item'));
+            const coverTarget = isCoverPlaylistItem ? this.getPlaylistCoverTarget(el) : null;
             const isGridItem = el.classList.contains('page') || !!el.closest('.video-pod__list.grid');
             const isPlayerMenuItem = el.matches('.bpx-player-ctrl-eplist-multi-menu-item');
-            const placement = isActionListItem ? null : this.getPlaylistTagPlacement(el, { isGridItem, isPlayerMenuItem });
+            const placement = isCoverPlaylistItem ? null : this.getPlaylistTagPlacement(el, { isGridItem, isPlayerMenuItem });
             const signature = JSON.stringify([item.key, record?.status, record?.percent, record?.savedAt,
-                CONFIG.showVisitedTag, CONFIG.tagOpacity, CONFIG.tagPosition, CONFIG.lowThreshold, CONFIG.highThreshold, isGridItem, TagStyle.signature()]);
+                CONFIG.showVisitedTag, CONFIG.tagOpacity, CONFIG.tagPosition, CONFIG.lowThreshold, CONFIG.highThreshold, isGridItem, isCoverPlaylistItem, TagStyle.signature()]);
             if (
                 el._bvhEpisodeSignature === signature &&
                 el._bvhEpisodeTag &&
                 el.contains(el._bvhEpisodeTag) &&
-                (!placement || (el._bvhEpisodeTag.parentNode === placement.parent && el._bvhEpisodeTag.nextElementSibling === placement.beforeNode))
+                (isCoverPlaylistItem
+                    ? (coverTarget && el._bvhEpisodeTag.parentNode === coverTarget)
+                    : (!placement || (el._bvhEpisodeTag.parentNode === placement.parent && el._bvhEpisodeTag.nextElementSibling === placement.beforeNode)))
             ) return;
             el._bvhEpisodeSignature = null;
             el._bvhEpisodeTag = null;
             el.style.removeProperty('--bvh-episode-label-space');
-            el.querySelectorAll(isActionListItem ? '.bvh-episode-tag, .bvh-action-list-cover-tag' : '.bvh-episode-tag').forEach(tag => tag.remove());
+            el.querySelectorAll('.bvh-episode-tag, .bvh-action-list-cover-tag').forEach(tag => tag.remove());
             if (!record) {
                 Utils.logSlow('DOMWatcher.processPlaylistItem no-record', start, `key=${item.key} el=${Utils.describeElement(el)}`, 30, 'log');
                 return;
@@ -7354,21 +7372,25 @@
                 return;
             }
 
-            if (isActionListItem) {
-                const coverImg = el.querySelector('.cover .cover-img');
-                const coverTarget = coverImg || el.querySelector('.cover');
-                if (!coverTarget || (!coverImg && !coverTarget.querySelector('img, picture'))) {
+            if (isCoverPlaylistItem) {
+                const firstMedia = coverTarget?.querySelector('img, picture') || null;
+                const hasCoverWrapper = !!coverTarget && coverTarget.classList.contains('cover-img');
+                if (!coverTarget || (!hasCoverWrapper && !firstMedia)) {
                     if (!el._bvhActionListRetryCount) el._bvhActionListRetryCount = 0;
                     if (el._bvhActionListRetryCount < 5) {
                         el._bvhActionListRetryCount++;
-                        Utils.log('DOMWatcher.processPlaylistItem retry action-list cover', `key=${item.key}`, `retry=${el._bvhActionListRetryCount}`);
+                        Utils.log('DOMWatcher.processPlaylistItem retry playlist cover', `key=${item.key}`, `retry=${el._bvhActionListRetryCount}`);
                         setTimeout(() => this.enqueuePlaylistItems([el]), 600);
                     }
                     return;
                 }
                 el._bvhActionListRetryCount = 0;
-                const tagEl = this.createPlaylistCoverTag(record);
-                const firstMedia = coverTarget.querySelector('img, picture');
+                const rect = (firstMedia || coverTarget).getBoundingClientRect?.();
+                const width = rect?.width || firstMedia?.width || 0;
+                const height = rect?.height || firstMedia?.height || 0;
+                const isSmall = (width > 0 && width < 83)
+                    || (CONFIG.coverStyle === 'ring' && (!width || width < 160 || (height > 0 && height < 90)));
+                const tagEl = this.createPlaylistCoverTag(record, isSmall);
                 if (firstMedia?.parentNode === coverTarget) {
                     coverTarget.insertBefore(tagEl, firstMedia);
                 } else {
@@ -7376,7 +7398,7 @@
                 }
                 el._bvhEpisodeSignature = signature;
                 el._bvhEpisodeTag = tagEl;
-                Utils.logSlow('DOMWatcher.processPlaylistItem action-list', start, `key=${item.key}`, 30, 'log');
+                Utils.logSlow('DOMWatcher.processPlaylistItem playlist-cover', start, `key=${item.key}`, 30, 'log');
                 return;
             }
 
