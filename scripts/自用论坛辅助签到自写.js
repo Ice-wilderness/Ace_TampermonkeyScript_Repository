@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【自写】自用论坛辅助签到自写
 // @namespace    bbshelperforme
-// @version      2.26.0
+// @version      2.26.1
 // @description  论坛辅助签到工具 - 支持 limestart 签到控制台、多站独立签到、状态复查与配置备份恢复
 // @author       Ice_wilderness
 // @match        https://www.limestart.cn/*
@@ -30,7 +30,6 @@
 // @connect      www.sl-asmr.com
 // @connect      bbs.99gal.com
 // @connect      dlsjs.com
-// @connect      www.galgamex.net
 // @grant        unsafeWindow
 // @grant        GM_getValue
 // @grant        GM_addValueChangeListener
@@ -439,7 +438,7 @@
             case 'kfpromax': signed = await runKfpromaxApiSign(debugContext, true); break;
             case 'sijishe': signed = await runSijisheApiSign(debugContext, true); break;
             case 'fxacg': signed = await runFeixueApiSign(debugContext, true); break;
-            case 'galGameXNew': signed = Boolean(getGalgameXNewSignedText()); break;
+            case 'galGameXNew': signed = await runGalgameXNewApiSign(debugContext, true); break;
             case 'southplus': signed = await runSouthPlusApiSign(debugContext, true); break;
             case 'sl-asmr': actions.recordTargetStatus(site.key, 'result-unknown', { stage: 'verify', reasonCode: 'readonly-unavailable', message: '此站点暂无可靠的只读结果入口；请前台核对并人工确认，不重复领取奖励' }); break;
             case 'soushuba': signed = Boolean(document.querySelector('a[href*="member.php?mod=logging"][href*="action=logout"]')) || Number(unsafeWindow.discuz_uid) > 0; break;
@@ -1366,7 +1365,7 @@
         const startedAt = Date.now();
         let elapsedBeforePhase = 0;
         let requestChecks = 0;
-        const remote = ['uugg', 'acgndog', 'vik', 'kfpromax', 'sijishe', 'fxacg'].includes(site.key);
+        const remote = ['uugg', 'acgndog', 'vik', 'kfpromax', 'sijishe', 'fxacg', 'galGameXNew'].includes(site.key);
         const context = requestContexts.get(site.key);
         for (const phase of SIGN_RECHECK_SCHEDULE) {
             const phaseEndAt = startedAt + elapsedBeforePhase + phase.durationMs;
@@ -1505,6 +1504,10 @@
         }
         if (status >= 400) return signRequestError('adaptation', `请求失败（HTTP ${status}），请检查站点适配`);
         return null;
+    }
+
+    function isDefiniteUnprocessedError(error) {
+        return error?.reasonCode === 'adaptation' && [404, 405, 410].includes(Number(error?.httpStatus));
     }
 
     function isSignActionRequest(url, method) {
@@ -2586,70 +2589,163 @@
     }
 
     function getGalgameXNewSignedText() {
-        const bodyText = document.body?.innerText || '';
-        const taskButtonText = Array.from(document.querySelectorAll('button'))
+        const taskButtonText = Array.from(document.querySelectorAll('.daily-check-in button, button'))
             .map(btn => (btn.innerText || btn.textContent || '').trim())
             .find(text => isGalgameXNewSignedText(text));
         if (taskButtonText) return taskButtonText;
+        if (document.querySelector('.daily-check-in__week li[data-today="true"][data-state="signed"]')) return '今日已签到';
         return '';
     }
 
-    async function runGalgameXNewApiSign(debugContext) {
-        const { completeSign, recordTargetStatus } = taskActions(debugContext);
-        const res = await gmRequest({
-            method: 'POST',
-            url: 'https://www.galgamex.net/api/user/checkin',
-            debugContext
-        });
-        const text = res.responseText || '';
+    function readGalgameXNewStorageValue(storage, key) {
+        try {
+            const raw = storage?.getItem?.(key);
+            if (raw === null || raw === undefined) return null;
+            try { return JSON.parse(raw); }
+            catch { return raw; }
+        } catch {
+            return null;
+        }
+    }
 
-        if (res.status === 401 || res.status === 403 || /无权限|未登录|请先登录|登录已过期/.test(text)) {
+    function getGalgameXNewAuthState() {
+        const rememberMe = readGalgameXNewStorageValue(localStorage, 'vea:auth:remember_me') === true;
+        const primaryStorage = rememberMe ? localStorage : sessionStorage;
+        const fallbackStorage = rememberMe ? sessionStorage : localStorage;
+        const readToken = key => {
+            const primary = readGalgameXNewStorageValue(primaryStorage, key);
+            if (typeof primary === 'string' && primary.trim()) return primary.trim();
+            const fallback = readGalgameXNewStorageValue(fallbackStorage, key);
+            return typeof fallback === 'string' && fallback.trim() ? fallback.trim() : '';
+        };
+        return {
+            accessToken: readToken('vea:auth:access_token'),
+            refreshToken: readToken('vea:auth:refresh_token')
+        };
+    }
+
+    async function runGalgameXNewApiSign(debugContext, checkOnly = false) {
+        const { completeSign, recordTargetStatus } = taskActions(debugContext);
+        const pageFetch = typeof unsafeWindow !== 'undefined' && typeof unsafeWindow.fetch === 'function'
+            ? unsafeWindow.fetch.bind(unsafeWindow)
+            : window.fetch.bind(window);
+        const isAuthCode = code => ['A0230', 'A0231'].includes(String(code || ''));
+        const requestApi = async (path, options = {}, accessToken = '') => {
+            const method = (options.method || 'GET').toUpperCase();
+            const headers = { Accept: 'application/json' };
+            if (method === 'POST') headers['Content-Type'] = 'application/json;charset=utf-8';
+            if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+            const fetchOptions = {
+                method,
+                credentials: 'include',
+                cache: 'no-store',
+                headers
+            };
+            if (options.body !== undefined) fetchOptions.body = JSON.stringify(options.body);
+            const url = `https://www.galgamex.net/prod-api/api/v1/${path}`;
+            try {
+                const res = await debugPageFetch(`galgamex-${path}`, pageFetch, url, fetchOptions, debugContext);
+                const text = await res.text();
+                let json = null;
+                try { json = JSON.parse(text || '{}'); }
+                catch (err) { console.log(`[GalgameX 新站] ${path} 返回非 JSON:`, text, err); }
+                return {
+                    httpStatus: res.status,
+                    json,
+                    text,
+                    authError: isAuthCode(json?.code),
+                    conflict: false
+                };
+            } catch (err) {
+                if (err.reasonCode === 'login' || Number(err.httpStatus) === 401) {
+                    return { httpStatus: 401, json: null, text: err.message, authError: true, conflict: false };
+                }
+                if (Number(err.httpStatus) === 409) {
+                    return { httpStatus: 409, json: null, text: err.message, authError: false, conflict: true };
+                }
+                throw err;
+            }
+        };
+        const isSummarySigned = summaryData => {
+            const businessDate = summaryData?.businessDate;
+            return Boolean(businessDate && Array.isArray(summaryData?.weekSignedDates) && summaryData.weekSignedDates.includes(businessDate));
+        };
+        const recordLoginRequired = () => {
             recordTargetStatus('galGameXNew', 'needs-login', {
                 stage: 'login',
+                reasonCode: 'login',
                 message: 'GalgameX 新站需要先登录账号',
                 url: 'https://www.galgamex.net/'
             });
             return false;
+        };
+
+        let authState = getGalgameXNewAuthState();
+        // 页面刚加载时 Nuxt 可能正在自动刷新 access_token，短暂等待一次再判定未登录。
+        for (let i = 0; !authState.accessToken && i < 4; i++) {
+            await delay(500);
+            authState = getGalgameXNewAuthState();
+        }
+        if (!authState.accessToken) {
+            const signedText = getGalgameXNewSignedText();
+            if (signedText) return completeSign('galGameXNew', `页面显示${signedText}`);
+            return recordLoginRequired();
         }
 
-        if (text.includes('randomMoemoepoints')) {
-            const json = JSON.parse(text);
-            if (json.success === false || ['error', 'failed'].includes(json.status) || !Number.isFinite(Number(json.randomMoemoepoints))) return false;
-            return completeSign('galGameXNew', `签到成功，获得 ${json.randomMoemoepoints} 萌点`, CLOSE_PAGE_AFTER_SIGN_ACTION);
-        }
-        if (text.includes('您今天已经签到过了')) {
-            return completeSign('galGameXNew', '接口返回今日已经签到过了');
-        }
-
-        try {
-            const json = JSON.parse(text);
-            const data = json?.data;
-            const pointResult = data?.pointResult || {};
-            const hasNewCheckinResult = data && (
-                Object.prototype.hasOwnProperty.call(data, 'granted') ||
-                Object.prototype.hasOwnProperty.call(data, 'exp') ||
-                Object.prototype.hasOwnProperty.call(data, 'totalExp') ||
-                Object.prototype.hasOwnProperty.call(pointResult, 'granted') ||
-                Object.prototype.hasOwnProperty.call(pointResult, 'points') ||
-                Object.prototype.hasOwnProperty.call(pointResult, 'totalPoints')
-            );
-
-            if (hasNewCheckinResult && json.success !== false && !['error', 'failed'].includes(json.status) && (json.code === undefined || json.code === 0 || json.code === 200) && res.status >= 200 && res.status < 300) {
-                const exp = Number(data.exp || 0);
-                const points = Number(pointResult.points || 0);
-                const gained = [];
-                if (data.granted === true && exp > 0) gained.push(`${exp} 经验`);
-                if (pointResult.granted === true && points > 0) gained.push(`${points} 积分`);
-                const message = gained.length
-                    ? `签到成功，获得 ${gained.join('、')}`
-                    : '新版接口确认今日已签到';
-                return completeSign('galGameXNew', message, CLOSE_PAGE_AFTER_SIGN_ACTION);
+        let accessToken = authState.accessToken;
+        let summaryRes = await requestApi('growth/check-in-summary', {}, accessToken);
+        if (summaryRes.authError) {
+            await delay(1500);
+            const refreshed = getGalgameXNewAuthState();
+            if (refreshed.accessToken && refreshed.accessToken !== accessToken) {
+                accessToken = refreshed.accessToken;
+                summaryRes = await requestApi('growth/check-in-summary', {}, accessToken);
             }
-        } catch (err) {
-            console.log('[GalgameX 新站] 接口响应不是 JSON:', text, err);
+        }
+        if (summaryRes.authError) return recordLoginRequired();
+
+        const summaryData = summaryRes.json?.code === '00000' ? summaryRes.json?.data : null;
+        if (!summaryData || typeof summaryData !== 'object') {
+            console.log('[GalgameX 新站] 签到状态接口返回异常:', summaryRes);
+            return false;
+        }
+        const businessDate = summaryData.businessDate || getToday();
+        if (isSummarySigned(summaryData)) {
+            const streakText = Number(summaryData.currentStreak) > 0 ? `，连续 ${summaryData.currentStreak} 天` : '';
+            return completeSign('galGameXNew', `接口确认今日已签到${streakText}`);
+        }
+        if (checkOnly) {
+            debugContext.unsignedConfirmed = Boolean(summaryData.businessDate && Array.isArray(summaryData.weekSignedDates));
+            return false;
         }
 
-        console.log('[GalgameX 新站] API 返回异常:', text);
+        const signRes = await requestApi('growth/check-ins', {
+            method: 'POST',
+            body: { businessDate }
+        }, accessToken);
+        if (signRes.authError) return recordLoginRequired();
+
+        if (signRes.json?.code === '00000' && (signRes.json?.data?.summary?.checkedIn === true || Boolean(signRes.json?.data?.receipt?.receiptId))) {
+            const receipt = signRes.json.data?.receipt || {};
+            const exp = Number(receipt.xpDelta || 0);
+            const points = Number(receipt.pointsDelta || 0);
+            const gained = [];
+            if (exp > 0) gained.push(`${exp} 经验`);
+            if (points > 0) gained.push(`${points} 积分`);
+            const message = gained.length ? `签到成功，获得 ${gained.join('、')}` : '新版接口确认今日已签到';
+            return completeSign('galGameXNew', message, CLOSE_PAGE_AFTER_SIGN_ACTION);
+        }
+
+        const isConflict = signRes.conflict || /已签到|已经签到|今日已/.test(signRes.json?.msg || '');
+        const verifyAfterRes = await requestApi('growth/check-in-summary', {}, accessToken);
+        const verifyAfterData = verifyAfterRes.json?.code === '00000' ? verifyAfterRes.json?.data : null;
+        if (isSummarySigned(verifyAfterData)) {
+            return isConflict
+                ? completeSign('galGameXNew', '接口确认今日已签到')
+                : completeSign('galGameXNew', '提交后复查确认今日已签到', CLOSE_PAGE_AFTER_SIGN_ACTION);
+        }
+
+        console.log('[GalgameX 新站] API 返回异常:', signRes, verifyAfterRes);
         return false;
     }
 
@@ -3352,25 +3448,15 @@
                 url: "https://www.galgamex.net/",
                 openMode: "background",
                 resultMode: "script",
-                note: "新版站点登录后自动签到，脚本调用接口并复查状态"
+                note: "后台打开页面后使用站点令牌调用新版 API 签到并复查状态"
             },
-            directRun: runGalgameXNewApiSign,
             async run(debugContext) {
-                const { completeSign, recordTargetStatus } = taskActions(debugContext);
-                await delay(1000);
-
-                const signedText = getGalgameXNewSignedText();
-                if (signedText) {
-                    return completeSign('galGameXNew', `页面显示${signedText}`, CLOSE_PAGE_AFTER_SIGN_ACTION);
-                }
-
                 try {
                     return await runGalgameXNewApiSign(debugContext);
                 } catch (err) {
                     console.log('[GalgameX 新站] API 签到异常', err);
                     throw err;
                 }
-                return false;
             }
         },
         {
@@ -3727,7 +3813,8 @@
             return { isSuccess: false, debugContext, reason: { status: ['needs-login', 'needs-foreground', 'failed', 'result-unknown'].includes(status?.status) ? status.status : debugContext.submitted || checkOnly ? 'result-unknown' : 'failed', stage: status?.stage || 'verify', message: status?.status === 'running' ? '本次未获得明确成功证据，请检查结果' : status?.message || '结果未确认', reasonCode: status?.reasonCode || (debugContext.submitted || checkOnly ? 'unknown' : 'adaptation'), retryable: false } };
         } catch (error) {
             const code = error.reasonCode || (error instanceof SyntaxError ? 'adaptation' : 'network');
-            return { isSuccess: false, debugContext, reason: { status: code === 'login' ? 'needs-login' : (code === 'captcha' || site.key === 'sijishe' && code === 'permission' && !debugContext.submitted) ? 'needs-foreground' : debugContext.submitted ? 'result-unknown' : 'failed', stage: 'request', message: stringifyDebugError(error), reasonCode: code, retryable: error.retryable === true || code === 'network', retryAfterMs: error.retryAfterMs || 0 } };
+            const definiteFailure = isDefiniteUnprocessedError(error);
+            return { isSuccess: false, debugContext, reason: { status: code === 'login' ? 'needs-login' : (code === 'captcha' || site.key === 'sijishe' && code === 'permission' && !debugContext.submitted) ? 'needs-foreground' : debugContext.submitted && !definiteFailure ? 'result-unknown' : 'failed', stage: 'request', message: stringifyDebugError(error), reasonCode: code, retryable: error.retryable === true || code === 'network', retryAfterMs: error.retryAfterMs || 0, definiteFailure } };
         } finally { finishSignDebugCapture(debugContext); }
     }
 
@@ -3741,7 +3828,7 @@
             if (result.isSuccess) return true;
             const retryPageReload = site.key === 'sijishe' && result.reason.reasonCode === 'permission' && result.reason.retryable && !result.debugContext.submitted;
             if (['needs-login', 'needs-foreground'].includes(result.reason.status) && !retryPageReload) break;
-            if (result.debugContext.submitted) {
+            if (result.debugContext.submitted && !result.reason?.definiteFailure) {
                 // 回包丢失也可能已经执行，只检查，不重新提交。
                 const checked = await runDirectTargetOnce(target, site, operation, true);
                 if (checked.isSuccess) return true;
@@ -5298,11 +5385,12 @@
             } catch (err) {
                 console.error(`[签到助手] ${site.name} 执行时发生错误:`, err);
                 const reasonCode = err.reasonCode || 'adaptation';
+                const definiteFailure = isDefiniteUnprocessedError(err);
                 let recovered = false;
-                if (debugContext.submitted && !['login', 'captcha', 'cancelled'].includes(reasonCode)) {
+                if (debugContext.submitted && !definiteFailure && !['login', 'captcha', 'cancelled'].includes(reasonCode)) {
                     try { recovered = (await site.check(debugContext)).outcome === 'success'; } catch (checkError) { /* 结果未知保留人工检查。 */ }
                 }
-                if (!recovered) recordTargetStatus(site.key, reasonCode === 'login' ? 'needs-login' : (reasonCode === 'captcha' || site.key === 'sijishe' && reasonCode === 'permission' && !debugContext.submitted) ? 'needs-foreground' : debugContext.submitted ? 'result-unknown' : 'failed', {
+                if (!recovered) recordTargetStatus(site.key, reasonCode === 'login' ? 'needs-login' : (reasonCode === 'captcha' || site.key === 'sijishe' && reasonCode === 'permission' && !debugContext.submitted) ? 'needs-foreground' : debugContext.submitted && !definiteFailure ? 'result-unknown' : 'failed', {
                     reasonCode, stage: 'error',
                     message: `执行异常：${stringifyDebugError(err) || '未知错误'}`,
                     url: location.href
