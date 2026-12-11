@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili视频观看历史记录
 // @namespace    Bilibili-video-History
-// @version      4.10.4
+// @version      4.10.5
 // @description  记录 Bilibili 视频观看进度，支持提示或自动续播、原生与 Bilibili Evolved 顶栏标记、分 P 悬停详情与标题刷新、左右贴边隐藏、历史管理、统计、JSON/CSV 导入导出与诊断、官方历史同步及可选 WebDAV 云同步与备份。
 // @author       Ice_wilderness
 // @match        https://www.bilibili.com/video/*
@@ -1091,6 +1091,15 @@
     const EpisodeResolver = {
         documentBase: VideoKey.base(VideoKey.fromUrl(location.href)),
         getInitialState: () => Utils._getPageWindow()?.__INITIAL_STATE__ || window.__INITIAL_STATE__ || null,
+        getPlayerManifest: () => {
+            for (const win of [Utils._getPageWindow(), window]) {
+                try {
+                    const manifest = win?.player?.getManifest?.();
+                    if (manifest && typeof manifest === 'object') return manifest;
+                } catch {}
+            }
+            return null;
+        },
         getBaseKey: () => VideoKey.base(VideoKey.fromUrl(location.href) || EpisodeResolver.getInitialState()?.bvid || ''),
         getVideoPageMeta: (base = EpisodeResolver.getBaseKey()) => {
             const meta = { confirmed: false, totalPages: 0, pageByCid: new Map(), seasonKeyByCid: new Map(), hasSeason: false };
@@ -5888,11 +5897,29 @@
         }
         identityMatches() {
             if (this.destroyed || !this.bvId || EpisodeResolver.getCurrentKey() !== this.bvId) return false;
-            const state = EpisodeResolver.getInitialState();
-            const data = state?.videoData;
-            if (data?.bvid && VideoKey.base(data.bvid) !== VideoKey.base(this.bvId)) return false;
-            const cid = state?.cid;
-            if (this.cid && cid && String(cid) !== this.cid) return false;
+            const base = VideoKey.base(this.bvId);
+            const manifest = EpisodeResolver.getPlayerManifest();
+            if (manifest) {
+                if (base.startsWith('av')) {
+                    if (manifest.aid !== undefined && manifest.aid !== null && `av${manifest.aid}` !== base) return false;
+                } else if (manifest.bvid && VideoKey.base(manifest.bvid) !== base) {
+                    return false;
+                }
+                if (this.cid && manifest.cid !== undefined && manifest.cid !== null && String(manifest.cid) !== this.cid) return false;
+                return true;
+            }
+            // __INITIAL_STATE__ 在 SPA 跨视频跳转后不会更新，仅在首次加载的同一文档内作为回退校验。
+            if (base && base === EpisodeResolver.documentBase) {
+                const state = EpisodeResolver.getInitialState();
+                const data = state?.videoData;
+                if (base.startsWith('av')) {
+                    if (data?.aid !== undefined && data?.aid !== null && `av${data.aid}` !== base) return false;
+                } else if (data?.bvid && VideoKey.base(data.bvid) !== base) {
+                    return false;
+                }
+                const cid = state?.cid;
+                if (this.cid && cid && String(cid) !== this.cid) return false;
+            }
             return true;
         }
         setupRecord() {
@@ -5931,18 +5958,24 @@
             VideoPlayerObserver.active = this;
             HistoryWorkPriority.playing(this.generation, video.paused === false);
             this.bindEvents();
+            const source = video.currentSrc || video.src || '';
             const retired = VideoPlayerObserver.retired.get(video);
-            if (!retired || (retired.key === this.bvId && retired.source === (video.currentSrc || video.src || ''))) this.confirmMedia();
+            if (!retired
+                || (retired.key === this.bvId && retired.source === source)
+                || (retired.key !== this.bvId && source && source !== retired.source)) this.confirmMedia();
         }
         confirmMedia() {
             if (!this.identityMatches() || !this.videoEl || this.videoEl.readyState < 1) return false;
             const source = this.videoEl.currentSrc || this.videoEl.src || '';
             const retired = VideoPlayerObserver.retired.get(this.videoEl);
-            if (retired && retired.key !== this.bvId && !this._metadataSeen && source === retired.source) return false;
+            if (retired && retired.key !== this.bvId && !this._metadataSeen && (!source || source === retired.source)) return false;
             if (this.state === 'switching' && !this._metadataSeen) return false;
             this.state = 'bound'; this._source = source;
-            const initialState = EpisodeResolver.getInitialState();
-            this.cid = initialState?.cid ? String(initialState.cid) : null;
+            if (this.videoEl.paused === false && this.videoEl.currentTime > 0) this.hasPlayed = true;
+            const manifest = EpisodeResolver.getPlayerManifest();
+            const initialState = VideoKey.base(this.bvId) === EpisodeResolver.documentBase ? EpisodeResolver.getInitialState() : null;
+            const liveCid = manifest?.cid ?? initialState?.cid;
+            this.cid = liveCid !== undefined && liveCid !== null ? String(liveCid) : null;
             this.title = this.getConfirmedTitle() || this.title;
             this.ensureVisitedRecord();
             this.completeMissingTitle();
@@ -6230,7 +6263,7 @@
                 const video = this.getCurrentVideo();
                 HistoryWorkPriority.playing(this.generation, video?.paused === false);
                 if (video !== this.videoEl) this.bindVideo(video);
-                if (this.state === 'waiting') this.confirmMedia();
+                if (this.state === 'waiting' || (this.state === 'switching' && this._metadataSeen)) this.confirmMedia();
                 if (video && !video.paused) {
                     this.hasPlayed = true;
                     const snap = this.capture();
@@ -7894,7 +7927,7 @@
             const isVideoPage = isVideoPageRoute();
             const routeKey = this.getRouteVideoKey();
             const observerKey = this.playerObserver?.bvId ? VideoKey.normalize(this.playerObserver.bvId) : '';
-            Utils.log('AppController.checkAndInitVideoPage', `isVideoPage=${!!isVideoPage}`, `routeKey=${routeKey || 'none'}`, `observerKey=${observerKey || 'none'}`, `url=${location.href}`, `stateBvid=${EpisodeResolver.getInitialState()?.bvid || 'none'}`);
+            Utils.log('AppController.checkAndInitVideoPage', `isVideoPage=${!!isVideoPage}`, `routeKey=${routeKey || 'none'}`, `observerKey=${observerKey || 'none'}`, `url=${location.href}`, `stateBvid=${EpisodeResolver.getInitialState()?.bvid || 'none'}`, `manifestBvid=${EpisodeResolver.getPlayerManifest()?.bvid || 'none'}`);
             if (isVideoPage) {
                 if (this.playerObserver && !this.playerObserver.destroyed && routeKey && observerKey === VideoKey.normalize(routeKey)) {
                     Utils.log('AppController.checkAndInitVideoPage skip: same video key');
