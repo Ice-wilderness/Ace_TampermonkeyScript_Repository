@@ -149,7 +149,7 @@ for (const [text, code] of [['<html>Cloudflare challenge<input name="formhash" v
         Object.defineProperty(response, 'url', { value: url + '?token=URL_SECRET' });
         return response;
     } });
-    Object.assign(page.context.location, { hostname: 'dlsjs.com', origin: 'https://dlsjs.com', href: 'https://dlsjs.com/k_misign-sign.html' });
+    Object.assign(page.context.location, { hostname: 'sjsdd.com', origin: 'https://sjsdd.com', href: 'https://sjsdd.com/k_misign-sign.html' });
     await page.run("runDirectTarget(getBuiltInTargets().find(t=>t.id==='sijishe'))");
     assert.equal(calls.length, 1);
     assert.equal(calls[0].options.credentials, 'include');
@@ -164,7 +164,7 @@ for (const [text, code] of [['<html>Cloudflare challenge<input name="formhash" v
     assert.ok(!/PAGE_SECRET|COOKIE_SECRET|URL_SECRET/.test(JSON.stringify(log)));
 }
 const pageSigned = await createFixture({ fetch: async () => new Response('discuz_uid=7;<a class="btnvisted">今日已签到</a>', { headers: { 'Content-Type': 'text/html' } }) });
-Object.assign(pageSigned.context.location, { hostname: 'dlsjs.com', origin: 'https://dlsjs.com', href: 'https://dlsjs.com/k_misign-sign.html' });
+Object.assign(pageSigned.context.location, { hostname: 'sjsdd.com', origin: 'https://sjsdd.com', href: 'https://sjsdd.com/k_misign-sign.html' });
 assert.equal(await pageSigned.run("runDirectTarget(getBuiltInTargets().find(t=>t.id==='sijishe'))"), true);
 assert.equal(pageSigned.run("buildSignDebugExport('sijishe').logs.length"), 0);
 
@@ -190,7 +190,7 @@ for (const [failures, nextStatus, checkOnly] of [[1, 200, false], [2, 200, false
     assert.equal(urls.length, Math.min(failures + 1, 3), '沿用最多三次尝试，恢复后立即停止');
     assert.equal(times[1] - times[0], 3000, '首次失败等待3秒再读');
     if (times.length === 3) assert.equal(times[2] - times[1], 6000, '第二次失败等待6秒再读');
-    assert.ok(urls.every(url => url === 'https://dlsjs.com/k_misign-sign.html'), '只读取原签到页，不领取');
+    assert.ok(urls.every(url => url === 'https://sjsdd.com/k_misign-sign.html'), '只读取原签到页，不领取');
     assert.equal(success, nextStatus === 200);
     assert.equal(session.tabs.length, nextStatus === 403 ? 1 : 0, '原页重读恢复后无需前台接续');
     if (nextStatus === 'unsigned') assert.equal(session.run("getRawTargetStatus('sijishe').reasonCode"), 'confirmed-unsigned', '只读复查恢复后仍不能提交签到或误报成功');
@@ -209,7 +209,7 @@ for (const [html, headers, finalUrl] of [
     [sessionReloadHtml.replace('/k_misign-sign.html', '/plugin.php?id=k_misign:sign&operation=qiandao'), sessionReloadHeaders, ''],
     [sessionReloadHtml + '<p>Permission denied</p>', sessionReloadHeaders, ''],
     [sessionReloadHtml + '<script>window._cf_chl_opt={};</script>', sessionReloadHeaders, ''],
-    [sessionReloadHtml, sessionReloadHeaders, 'https://dlsjs.com/other.html']
+    [sessionReloadHtml, sessionReloadHeaders, 'https://sjsdd.com/other.html']
 ]) {
     let reads = 0;
     const restricted = await createFixture({ request: details => {

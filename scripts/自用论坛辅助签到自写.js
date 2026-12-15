@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【自写】自用论坛辅助签到自写
 // @namespace    bbshelperforme
-// @version      2.26.1
+// @version      2.27.0
 // @description  论坛辅助签到工具 - 支持 limestart 签到控制台、多站独立签到、状态复查与配置备份恢复
 // @author       Ice_wilderness
 // @match        https://www.limestart.cn/*
@@ -13,7 +13,7 @@
 // @match        http*://2dfan.org/*
 // @match        http*://www.sl-asmr.com/*
 // @match        http*://bbs.99gal.com/*
-// @match        http*://dlsjs.com/*
+// @match        http*://sjsdd.com/*
 // @match        http*://laowang.vip/*
 // @match        *://nyt6y.bew2459m.com/*
 // @match        http*://www.vikacg.com/*
@@ -29,7 +29,7 @@
 // @connect      www.south-plus.net
 // @connect      www.sl-asmr.com
 // @connect      bbs.99gal.com
-// @connect      dlsjs.com
+// @connect      sjsdd.com
 // @grant        unsafeWindow
 // @grant        GM_getValue
 // @grant        GM_addValueChangeListener
@@ -1925,7 +1925,7 @@
     }
 
     function isSijishePageReloadResponse(response, targetUrl) {
-        if (response?.status !== 403 || targetUrl !== 'https://dlsjs.com/k_misign-sign.html') return false;
+        if (response?.status !== 403 || targetUrl !== 'https://sjsdd.com/k_misign-sign.html') return false;
         if (response.finalUrl && response.finalUrl !== targetUrl) return false;
         if (!/^set-cookie:\s*[a-f0-9]{32}=/im.test(response.responseHeaders || '')) return false;
         const html = response.responseText || '';
@@ -1941,9 +1941,9 @@
     async function runSijisheApiSign(debugContext, checkOnly = false) {
         const { completeSign, recordTargetStatus } = taskActions(debugContext);
         const requestText = async (url, allowPageReload = false) => {
-            const targetUrl = new URL(url, 'https://dlsjs.com/').href;
+            const targetUrl = new URL(url, 'https://sjsdd.com/').href;
             const headers = { Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' };
-            if (location.hostname === 'dlsjs.com' && new URL(targetUrl).origin === location.origin) {
+            if (location.hostname === 'sjsdd.com' && new URL(targetUrl).origin === location.origin) {
                 const pageFetch = typeof unsafeWindow !== 'undefined' && typeof unsafeWindow.fetch === 'function'
                     ? unsafeWindow.fetch.bind(unsafeWindow)
                     : window.fetch.bind(window);
@@ -1968,14 +1968,14 @@
             }
         };
 
-        const pageText = await requestText('https://dlsjs.com/k_misign-sign.html', true);
+        const pageText = await requestText('https://sjsdd.com/k_misign-sign.html', true);
         const uid = pageText.match(/discuz_uid\s*=\s*['"]?(\d+)['"]?/i)?.[1] || '';
         const hasLogoutLink = /member\.php\?mod=logging(?:&amp;|&)action=logout/i.test(pageText);
         if ((!uid || uid === '0') && !hasLogoutLink) {
             recordTargetStatus('sijishe', 'needs-login', {
                 stage: 'login',
                 message: '司机社需要先登录账号',
-                url: 'https://dlsjs.com/k_misign-sign.html'
+                url: 'https://sjsdd.com/k_misign-sign.html'
             });
             return false;
         }
@@ -1994,17 +1994,17 @@
             return false;
         }
 
-        const signUrl = new URL(signPath, 'https://dlsjs.com/');
+        const signUrl = new URL(signPath, 'https://sjsdd.com/');
         signUrl.searchParams.set('inajax', '1');
         signUrl.searchParams.set('ajaxtarget', 'JD_sign');
         await requestText(signUrl.href);
 
-        const rankText = await requestText('https://dlsjs.com/plugin.php?id=k_misign:sign&operation=list&inajax=1&ajaxtarget=ranklist');
+        const rankText = await requestText('https://sjsdd.com/plugin.php?id=k_misign:sign&operation=list&inajax=1&ajaxtarget=ranklist');
         if (hasUserDailyRecord(rankText, uid, new RegExp(getToday()))) {
             return completeSign('sijishe', '今日排行已确认签到记录', CLOSE_PAGE_AFTER_SIGN_ACTION);
         }
 
-        const verifyText = await requestText('https://dlsjs.com/k_misign-sign.html');
+        const verifyText = await requestText('https://sjsdd.com/k_misign-sign.html');
         if (/<[^>]+class=["'][^"']*btnvisted/i.test(verifyText)) {
             return completeSign('sijishe', '页面复查确认今日已签到', CLOSE_PAGE_AFTER_SIGN_ACTION);
         }
@@ -3363,10 +3363,10 @@
         },
         {
             name: "司机社",
-            matches: ["dlsjs.com"],
+            matches: ["sjsdd.com"],
             key: "sijishe",
             dashboard: {
-                url: "https://dlsjs.com/k_misign-sign.html",
+                url: "https://sjsdd.com/k_misign-sign.html",
                 openMode: "background",
                 resultMode: "script",
                 note: "支持控制台 API 直签"

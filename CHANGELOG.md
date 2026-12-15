@@ -484,6 +484,11 @@
 
 文件：[自用论坛辅助签到自写.js](./scripts/自用论坛辅助签到自写.js)
 
+### 2.27.0
+
+- 将司机社适配域名从 `dlsjs.com` 更新为 `sjsdd.com`，同步调整页面匹配、跨域权限、403 重载识别、签到请求与控制台入口，保留已有存储 key、签到记录与配置。
+- 同步更新司机社隔离回归样例的域名。
+
 ### 2.26.1
 
 - 适配 GalgameX 新站改版后的新版接口，改为后台打开页面后读取站点存储的 `vea:auth:access_token` 调用 `/prod-api/api/v1/growth/check-in-summary` 与 `/prod-api/api/v1/growth/check-ins` 完成签到及奖励识别，兼容重复签到 HTTP 409 复查与登录态失效判定，并移除不再需要的 `www.galgamex.net` 跨域权限。
