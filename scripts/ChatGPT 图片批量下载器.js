@@ -8,8 +8,10 @@
 // @match        https://chat.openai.com/images*
 // @run-at       document-idle
 // @grant        GM_addStyle
-// @license      MIT
+// @license      LicenseRef-MITNC-1.0
 // ==/UserScript==
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2026 Ice_wilderness. Licensed under MITNC-1.0: https://github.com/Ice-wilderness/Ace_TampermonkeyScript_Repository/blob/main/LICENSE
 
 (function () {
     'use strict';

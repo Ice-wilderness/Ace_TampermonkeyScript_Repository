@@ -17,10 +17,12 @@
 // @grant             GM_registerMenuCommand
 // @grant             GM_addStyle
 // @run-at            document-end
-// @license           MIT
+// @license           LicenseRef-MITNC-1.0
 // @downloadURL https://update.greasyfork.org/scripts/574710/Discuz%20%E8%AE%BA%E5%9D%9B%E5%B8%96%E5%AD%90%E5%B7%B2%E8%AF%BB%E6%A0%87%E8%AE%B0%E4%B8%8E%E5%9B%BE%E7%89%87%E9%A2%84%E8%A7%88.user.js
 // @updateURL https://update.greasyfork.org/scripts/574710/Discuz%20%E8%AE%BA%E5%9D%9B%E5%B8%96%E5%AD%90%E5%B7%B2%E8%AF%BB%E6%A0%87%E8%AE%B0%E4%B8%8E%E5%9B%BE%E7%89%87%E9%A2%84%E8%A7%88.meta.js
 // ==/UserScript==
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2026 Ice_wilderness. Licensed under MITNC-1.0: https://github.com/Ice-wilderness/Ace_TampermonkeyScript_Repository/blob/main/LICENSE
 
 (function () {
     'use strict';

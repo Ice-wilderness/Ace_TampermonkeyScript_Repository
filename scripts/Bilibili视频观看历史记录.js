@@ -36,10 +36,12 @@
 // @grant        unsafeWindow
 // @connect      *
 // @run-at       document-start
-// @license      MIT
+// @license      LicenseRef-MITNC-1.0
 // @downloadURL https://update.greasyfork.org/scripts/574216/Bilibili%E8%A7%86%E9%A2%91%E8%A7%82%E7%9C%8B%E5%8E%86%E5%8F%B2%E8%AE%B0%E5%BD%95.user.js
 // @updateURL https://update.greasyfork.org/scripts/574216/Bilibili%E8%A7%86%E9%A2%91%E8%A7%82%E7%9C%8B%E5%8E%86%E5%8F%B2%E8%AE%B0%E5%BD%95.meta.js
 // ==/UserScript==
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2026 Ice_wilderness. Licensed under MITNC-1.0: https://github.com/Ice-wilderness/Ace_TampermonkeyScript_Repository/blob/main/LICENSE
 
 (function () {
     'use strict';

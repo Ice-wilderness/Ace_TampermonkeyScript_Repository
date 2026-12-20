@@ -360,4 +360,6 @@ CSV 导入会先完整校验文件，格式异常时不写入记录；相同视�
 
 ## 许可证
 
-除脚本文件中另有说明外，本仓库脚本按各文件头部声明的许可证发布。
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](./LICENSE)
+
+本仓库中声明 `@license LicenseRef-MITNC-1.0` 的脚本采用 **MIT + NO CLAUDE License (`MITNC-1.0`)** 发布，完整协议文本见根目录 [LICENSE](./LICENSE)（基于 [the-shop/mitnc](https://github.com/the-shop/mitnc)）。其余脚本按各自文件头部的许可证声明处理；未声明许可证的脚本保留原有权利。
