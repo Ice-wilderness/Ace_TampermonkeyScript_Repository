@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【自写】自用论坛辅助签到自写
 // @namespace    bbshelperforme
-// @version      2.27.0
+// @version      2.27.1
 // @description  论坛辅助签到工具 - 支持 limestart 签到控制台、多站独立签到、状态复查与配置备份恢复
 // @author       Ice_wilderness
 // @match        https://www.limestart.cn/*
@@ -1938,26 +1938,120 @@
         return !html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '').replace(/<[^>]*>/g, '').trim();
     }
 
+    function parseSijisheSignPage(html) {
+        const raw = String(html || '');
+        const uid = raw.match(/discuz_uid\s*=\s*['"]?(\d+)['"]?/i)?.[1] || '';
+        const cleanHtml = raw
+            .replace(/<!--[\s\S]*?-->/g, '')
+            .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+            .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+        const hasLogoutLink = /member\.php\?mod=logging(?:&amp;|&)action=logout/i.test(cleanHtml);
+        const normalizeActionUrl = value => {
+            const candidate = String(value || '').replace(/&amp;/g, '&').trim();
+            if (!candidate) return '';
+            try {
+                const parsed = new URL(candidate, 'https://sjsdd.com/');
+                if (parsed.origin !== 'https://sjsdd.com') return '';
+                if (!parsed.pathname.endsWith('/plugin.php')) return '';
+                if (parsed.searchParams.get('id') !== 'k_misign:sign' || parsed.searchParams.get('operation') !== 'qiandao') return '';
+                return parsed.href;
+            } catch (err) {
+                return '';
+            }
+        };
+        const isLegacySigned = () => /<[^>]+(?:class=["'][^"']*btnvisted|id=["']JD_sign["'][^>]*>[^<]*今日已签到)/i.test(cleanHtml);
+        const extractLegacySignPath = () => {
+            const hrefMatch = cleanHtml.match(/id=["']JD_sign["'][\s\S]*?href=["']([^"']+)["']/i) ||
+                cleanHtml.match(/href=["']([^"']*plugin\.php\?id=k_misign(?::|%3A)sign[^"']*operation=qiandao[^"']*)["']/i);
+            return hrefMatch?.[1]?.replace(/&amp;/g, '&') || '';
+        };
+
+        if (typeof DOMParser === 'function') {
+            const doc = new DOMParser().parseFromString(raw, 'text/html');
+            const hasDoneState = Boolean(doc.querySelector('[data-sign-state="done"]'));
+            const hasVisibleResult = Array.from(doc.querySelectorAll('[data-sign-action] [data-sign-result]')).some(el => {
+                if (el.hasAttribute('hidden') || /display\s*:\s*none/i.test(el.getAttribute('style') || '')) return false;
+                return /已签/.test(el.textContent || '');
+            });
+            const jdSignEl = doc.querySelector('#JD_sign');
+            const legacySigned = Boolean(doc.querySelector('.btnvisted')) || /今日已签到/.test(jdSignEl?.textContent || '');
+            const signed = hasDoneState || hasVisibleResult || legacySigned;
+            const hasSliderCaptcha = Boolean(doc.querySelector('.xsj-sign-page .xsj-scap, [data-sign-action] .xsj-scap, form[data-sign-form] .xsj-scap'));
+            const form = doc.querySelector('form[data-sign-form]');
+            const formAction = form && !form.hasAttribute('hidden')
+                ? normalizeActionUrl(form.getAttribute('action') || 'plugin.php?id=k_misign:sign&operation=qiandao')
+                : '';
+            const formhash = form
+                ? (form.querySelector('input[name="formhash"]')?.value || doc.querySelector('input[name="formhash"][data-sign-token]')?.value || '').trim()
+                : '';
+            const signForm = formAction && formhash ? { action: formAction, formhash } : null;
+            const jdHref = jdSignEl?.getAttribute('href') || '';
+            const legacySignPath = !signForm
+                ? ((jdHref && /operation=qiandao/i.test(jdHref) ? jdHref : '') ||
+                    Array.from(doc.querySelectorAll('a[href]')).map(a => a.getAttribute('href') || '')
+                        .find(href => /plugin\.php\?id=k_misign(?::|%3A)sign[^"']*operation=qiandao/i.test(href)) || '')
+                : '';
+            return { uid, hasLogoutLink, signed, hasSliderCaptcha, signForm, legacySignPath };
+        }
+
+        // 无 DOMParser 的测试环境降级解析，仅检查明确的新版状态节点与表单，避免误命中侧栏「今日已签」统计文案。
+        const hasDoneState = /\bdata-sign-state\s*=\s*["']done["']/i.test(cleanHtml);
+        const hasVisibleResult = Array.from(cleanHtml.matchAll(/<([a-z0-9-]+)\b([^>]*\bdata-sign-result\b[^>]*)>([\s\S]*?)<\/\1>/gi)).some(match => {
+            const attrs = match[2] || '';
+            if (/\bhidden\b/i.test(attrs) || /display\s*:\s*none/i.test(attrs)) return false;
+            return /已签/.test(match[3].replace(/<[^>]*>/g, ''));
+        });
+        const signed = hasDoneState || hasVisibleResult || isLegacySigned();
+        const mainMatch = cleanHtml.match(/<main\b[^>]*class=["'][^"']*\bxsj-sign-page\b[\s\S]*?<\/main>/i)?.[0] || '';
+        const formMatch = cleanHtml.match(/<form\b([^>]*\bdata-sign-form\b[^>]*)>([\s\S]*?)<\/form>/i);
+        const hasSliderCaptcha = /\bclass=["'][^"']*\bxsj-scap\b/i.test(mainMatch || formMatch?.[0] || '');
+        let signForm = null;
+        if (formMatch && !/\bhidden\b/i.test(formMatch[1] || '')) {
+            const rawAction = formMatch[1].match(/\baction\s*=\s*["']([^"']+)["']/i)?.[1] || 'plugin.php?id=k_misign:sign&operation=qiandao';
+            const action = normalizeActionUrl(rawAction);
+            const formBody = formMatch[2] || '';
+            const tokenTag = formBody.match(/<input\b[^>]*\bname\s*=\s*["']formhash["'][^>]*>/i)?.[0] ||
+                cleanHtml.match(/<input\b[^>]*\bdata-sign-token\b[^>]*>/i)?.[0] || '';
+            const formhash = (tokenTag.match(/\bvalue\s*=\s*["']([^"']*)["']/i)?.[1] || '').trim();
+            if (action && formhash) signForm = { action, formhash };
+        }
+        const legacySignPath = !signForm ? extractLegacySignPath() : '';
+        return { uid, hasLogoutLink, signed, hasSliderCaptcha, signForm, legacySignPath };
+    }
+
     async function runSijisheApiSign(debugContext, checkOnly = false) {
         const { completeSign, recordTargetStatus } = taskActions(debugContext);
-        const requestText = async (url, allowPageReload = false) => {
+        const requestText = async (url, { allowPageReload = false, method = 'GET', headers = {}, data } = {}) => {
             const targetUrl = new URL(url, 'https://sjsdd.com/').href;
-            const headers = { Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' };
+            const requestHeaders = {
+                Accept: method === 'POST'
+                    ? 'application/json, text/plain, */*'
+                    : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                ...headers
+            };
             if (location.hostname === 'sjsdd.com' && new URL(targetUrl).origin === location.origin) {
                 const pageFetch = typeof unsafeWindow !== 'undefined' && typeof unsafeWindow.fetch === 'function'
                     ? unsafeWindow.fetch.bind(unsafeWindow)
                     : window.fetch.bind(window);
-                const response = await debugPageFetch('sijishe-page', pageFetch, targetUrl, {
-                    credentials: 'include', cache: 'no-store', headers
-                }, debugContext);
+                const fetchOptions = {
+                    method,
+                    credentials: 'include',
+                    cache: 'no-store',
+                    headers: requestHeaders
+                };
+                if (data !== undefined) fetchOptions.body = data;
+                const response = await debugPageFetch('sijishe-page', pageFetch, targetUrl, fetchOptions, debugContext);
                 return response.text();
             }
             try {
-                const response = await gmRequest({
+                const gmDetails = {
+                    method,
                     url: targetUrl,
-                    headers,
+                    headers: requestHeaders,
                     debugContext
-                });
+                };
+                if (data !== undefined) gmDetails.data = data;
+                const response = await gmRequest(gmDetails);
                 return response.responseText || '';
             } catch (err) {
                 // 实站首次取页会下发访问Cookie并要求JS重载；交给控制台统一的三次尝试处理。
@@ -1968,10 +2062,9 @@
             }
         };
 
-        const pageText = await requestText('https://sjsdd.com/k_misign-sign.html', true);
-        const uid = pageText.match(/discuz_uid\s*=\s*['"]?(\d+)['"]?/i)?.[1] || '';
-        const hasLogoutLink = /member\.php\?mod=logging(?:&amp;|&)action=logout/i.test(pageText);
-        if ((!uid || uid === '0') && !hasLogoutLink) {
+        const pageText = await requestText('https://sjsdd.com/k_misign-sign.html', { allowPageReload: true });
+        const pageState = parseSijisheSignPage(pageText);
+        if ((!pageState.uid || pageState.uid === '0') && !pageState.hasLogoutLink) {
             recordTargetStatus('sijishe', 'needs-login', {
                 stage: 'login',
                 message: '司机社需要先登录账号',
@@ -1980,32 +2073,93 @@
             return false;
         }
 
-        if (/<[^>]+(?:class=["'][^"']*btnvisted|id=["']JD_sign["'][^>]*>[^<]*今日已签到)/i.test(pageText)) {
+        if (pageState.signed) {
             return completeSign('sijishe', '页面显示今日已签到');
         }
 
-        if (checkOnly) { debugContext.unsignedConfirmed = /id=["']JD_sign["'][^>]*href=["'][^"']*operation=qiandao/i.test(pageText); return false; }
-
-        const hrefMatch = pageText.match(/id=["']JD_sign["'][\s\S]*?href=["']([^"']+)["']/i) ||
-            pageText.match(/href=["']([^"']*plugin\.php\?id=k_misign(?::|%3A)sign[^"']*operation=qiandao[^"']*)["']/i);
-        const signPath = hrefMatch?.[1]?.replace(/&amp;/g, '&') || '';
-        if (!signPath) {
-            console.log('[司机社] 未找到签到链接');
+        if (pageState.hasSliderCaptcha) {
+            recordTargetStatus('sijishe', 'needs-foreground', {
+                stage: 'captcha',
+                reasonCode: 'captcha',
+                message: '司机社签到页出现滑块验证，请在前台完成验证',
+                url: 'https://sjsdd.com/k_misign-sign.html'
+            });
             return false;
         }
 
-        const signUrl = new URL(signPath, 'https://sjsdd.com/');
+        if (checkOnly) {
+            debugContext.unsignedConfirmed = !debugContext.submitted &&
+                !hasPageSubmittedAction('sijishe', debugContext.operation) &&
+                Boolean(pageState.signForm || pageState.legacySignPath);
+            return false;
+        }
+
+        if (pageState.signForm) {
+            const submitText = await requestText(pageState.signForm.action, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+                data: new URLSearchParams({ formhash: pageState.signForm.formhash }).toString()
+            });
+            let payload = null;
+            try { payload = JSON.parse(submitText); } catch (err) { payload = null; }
+            if (payload && typeof payload === 'object') {
+                if (payload.signed === true && (payload.code === 'ok' || payload.code === 'already')) {
+                    const detail = [
+                        Number.isSafeInteger(payload.rank) && payload.rank > 0 ? `第 ${payload.rank} 名` : '',
+                        Number.isSafeInteger(payload.lastreward) && payload.lastreward > 0 ? `+${payload.lastreward} 积分` : ''
+                    ].filter(Boolean).join(' · ');
+                    const prefix = payload.code === 'already' ? '接口确认今日已签到' : '签到接口返回成功';
+                    return completeSign('sijishe', detail ? `${prefix}（${detail}）` : prefix, CLOSE_PAGE_AFTER_SIGN_ACTION);
+                }
+                if (payload.signed === false) {
+                    const msg = typeof payload.message === 'string' && payload.message.trim() ? payload.message.trim() : '签到接口未确认成功';
+                    if (/登录|登陆|login/i.test(msg)) {
+                        recordTargetStatus('sijishe', 'needs-login', {
+                            stage: 'login',
+                            reasonCode: 'login',
+                            message: `司机社需要先登录账号：${msg}`,
+                            url: 'https://sjsdd.com/k_misign-sign.html'
+                        });
+                        return false;
+                    }
+                    if (/验证|滑块|captcha/i.test(msg)) {
+                        recordTargetStatus('sijishe', 'needs-foreground', {
+                            stage: 'captcha',
+                            reasonCode: 'captcha',
+                            message: `司机社需要前台完成验证：${msg}`,
+                            url: 'https://sjsdd.com/k_misign-sign.html'
+                        });
+                        return false;
+                    }
+                    console.log('[司机社] 签到接口返回未成功', payload.code, msg);
+                }
+            }
+
+            const verifyText = await requestText('https://sjsdd.com/k_misign-sign.html');
+            if (parseSijisheSignPage(verifyText).signed) {
+                return completeSign('sijishe', '页面复查确认今日已签到', CLOSE_PAGE_AFTER_SIGN_ACTION);
+            }
+            console.log('[司机社] 新版签到接口未确认成功', submitText);
+            return false;
+        }
+
+        if (!pageState.legacySignPath) {
+            console.log('[司机社] 未找到签到入口');
+            return false;
+        }
+
+        const signUrl = new URL(pageState.legacySignPath, 'https://sjsdd.com/');
         signUrl.searchParams.set('inajax', '1');
         signUrl.searchParams.set('ajaxtarget', 'JD_sign');
         await requestText(signUrl.href);
 
         const rankText = await requestText('https://sjsdd.com/plugin.php?id=k_misign:sign&operation=list&inajax=1&ajaxtarget=ranklist');
-        if (hasUserDailyRecord(rankText, uid, new RegExp(getToday()))) {
+        if (hasUserDailyRecord(rankText, pageState.uid, new RegExp(getToday()))) {
             return completeSign('sijishe', '今日排行已确认签到记录', CLOSE_PAGE_AFTER_SIGN_ACTION);
         }
 
         const verifyText = await requestText('https://sjsdd.com/k_misign-sign.html');
-        if (/<[^>]+class=["'][^"']*btnvisted/i.test(verifyText)) {
+        if (parseSijisheSignPage(verifyText).signed) {
             return completeSign('sijishe', '页面复查确认今日已签到', CLOSE_PAGE_AFTER_SIGN_ACTION);
         }
 

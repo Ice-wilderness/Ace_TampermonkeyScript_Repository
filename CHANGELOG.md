@@ -484,6 +484,12 @@
 
 文件：[自用论坛辅助签到自写.js](./scripts/自用论坛辅助签到自写.js)
 
+### 2.27.1
+
+- 适配司机社改版后的每日签到页：新增页面结构解析（优先 `DOMParser`，兼容无 `DOMParser` 的测试环境），识别 `[data-sign-state="done"]` 及可见的 `[data-sign-action] [data-sign-result]` 已签到节点、签到表单 `form[data-sign-form]` 与签到区 `.xsj-scap` 滑块验证，避免误匹配侧栏“签到动态”中的“今日已签”统计文案。
+- 更新司机社签到提交流程：通过 `POST` 提交 `formhash` 调用 `plugin.php?id=k_misign:sign&operation=qiandao` 并依据 JSON 响应（`signed === true` 且 `code` 为 `ok` 或 `already`）确认结果（附带名次与积分信息）；响应异常或业务未成功时进行登录/验证分类或单次只读页面复查且不重复提交，保留旧版 `#JD_sign` 链接与排行核对兼容及 403 访问 Cookie 重载重试逻辑。
+- 补充司机社新版签到页、滑块验证前台接续及真实浏览器 `DOMParser` 场景的回归测试。
+
 ### 2.27.0
 
 - 将司机社适配域名从 `dlsjs.com` 更新为 `sjsdd.com`，同步调整页面匹配、跨域权限、403 重载识别、签到请求与控制台入口，保留已有存储 key、签到记录与配置。

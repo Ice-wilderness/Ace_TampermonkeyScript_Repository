@@ -236,6 +236,82 @@ assert.equal(submittedUrls.filter(url => url.includes('operation=qiandao')).leng
 assert.equal(submittedUrls.length, 3, '提交受限后仅做一次原有只读复查');
 assert.equal(sessionAfterSubmit.run("getRawTargetStatus('sijishe').status"), 'success');
 
+// 新版司机社签到页（xsj-sign-*）：侧栏「今日已签」统计文案不能误判；表单 POST 必须携带 formhash。
+const sjsTotals = '<section class="xsj-sign-card xsj-sign-totals"><h2>签到动态</h2><div><span>今日已签</span><b data-sign-today="">23583</b></div></section>';
+const sjsUnsignedHtml = `<script>var discuz_uid = '257741';</script><a class="xsj-sign-top" data-sign-state="ready" href="plugin.php?id=k_misign:sign"><span data-sign-label="">去签到</span></a><main class="xsj-sign-page"><div class="xsj-sign-action" data-sign-action=""><form method="post" action="plugin.php?id=k_misign:sign&amp;operation=qiandao" data-sign-form=""><input type="hidden" name="formhash" value="FORM_SECRET"><input type="hidden" name="sign_return" value="RET_SECRET"><button type="submit" class="xsj-sign-cta">立即签到</button></form><div data-sign-result hidden><span>今日已签</span></div></div>${sjsTotals}</main>`;
+const sjsDoneStateHtml = `<script>var discuz_uid = '257741';</script><a class="xsj-sign-top" data-sign-state="done"><span data-sign-label="">已签 · 3天</span></a><main class="xsj-sign-page">${sjsTotals}</main>`;
+const sjsDoneResultHtml = `<script>var discuz_uid = '257741';</script><main class="xsj-sign-page"><div class="xsj-sign-action" data-sign-action=""><div data-sign-result><span>今日已签 · 第 12 名 · +200 积分</span></div></div>${sjsTotals}</main>`;
+const sjsSliderHtml = `<script>var discuz_uid = '257741';</script><main class="xsj-sign-page"><div class="xsj-sign-action" data-sign-action=""><form method="post" action="plugin.php?id=k_misign:sign&amp;operation=qiandao" data-sign-form=""><input type="hidden" name="formhash" value="FORM_SECRET"><div class="xsj-scap"></div></form></div>${sjsTotals}</main>`;
+
+const sjsCheckUnsigned = await createFixture({ request: details => {
+    queueMicrotask(() => details.onload({ status: 200, finalUrl: details.url, responseText: sjsUnsignedHtml, responseHeaders: 'content-type: text/html; charset=utf-8' }));
+    return { abort() {} };
+} });
+assert.equal(await sjsCheckUnsigned.run("runDirectTarget(getBuiltInTargets().find(t=>t.id==='sijishe'),undefined,true)"), false);
+assert.equal(sjsCheckUnsigned.run("getRawTargetStatus('sijishe').status"), 'not-started');
+assert.equal(sjsCheckUnsigned.run("getRawTargetStatus('sijishe').reasonCode"), 'confirmed-unsigned', '侧栏今日已签与隐藏结果位不能误判已签到');
+
+for (const doneHtml of [sjsDoneStateHtml, sjsDoneResultHtml]) {
+    const sjsDoneRequests = [];
+    const sjsDone = await createFixture({ request: details => {
+        sjsDoneRequests.push(details);
+        queueMicrotask(() => details.onload({ status: 200, finalUrl: details.url, responseText: doneHtml, responseHeaders: 'content-type: text/html; charset=utf-8' }));
+        return { abort() {} };
+    } });
+    assert.equal(await sjsDone.run("runDirectTarget(getBuiltInTargets().find(t=>t.id==='sijishe'),undefined,true)"), true);
+    assert.equal(sjsDone.run("getRawTargetStatus('sijishe').status"), 'success');
+    assert.equal(sjsDoneRequests.length, 1);
+}
+
+for (const code of ['ok', 'already']) {
+    const sjsCalls = [];
+    const sjsPost = await createFixture({ request: details => {
+        sjsCalls.push({ method: details.method || 'GET', url: details.url, data: details.data, headers: details.headers });
+        const body = details.method === 'POST'
+            ? JSON.stringify({ code, message: code === 'already' ? '今日已签到' : '签到成功', signed: true, days: 1136, lasted: 3, mdays: 20, rank: 123, reward: 200, todayq: 23584, highestq: 44754, lastreward: 200, progress: { label: '秋名山车神', hint: '...', percent: 100, max: false } })
+            : sjsUnsignedHtml;
+        queueMicrotask(() => details.onload({ status: 200, finalUrl: details.url, responseText: body, responseHeaders: '' }));
+        return { abort() {} };
+    } });
+    assert.equal(await sjsPost.run("runDirectTarget(getBuiltInTargets().find(t=>t.id==='sijishe'))"), true);
+    assert.equal(sjsCalls.length, 2, '新版直签 POST 确认后不再请求旧版排行接口');
+    assert.equal(sjsCalls[1].method, 'POST');
+    assert.equal(sjsCalls[1].url, 'https://sjsdd.com/plugin.php?id=k_misign:sign&operation=qiandao');
+    assert.equal(sjsCalls[1].data, 'formhash=FORM_SECRET');
+    assert.match(sjsCalls[1].headers['Content-Type'], /application\/x-www-form-urlencoded/i);
+    assert.equal(sjsPost.run("getRawTargetStatus('sijishe').status"), 'success');
+    assert.match(sjsPost.run("getRawTargetStatus('sijishe').message"), /第 123 名 · \+200 积分/);
+}
+
+const sjsRecoverCalls = [];
+const sjsRecover = await createFixture({ request: details => {
+    sjsRecoverCalls.push({ method: details.method || 'GET', url: details.url });
+    const text = details.method === 'POST' ? '<html>not-json</html>' : sjsRecoverCalls.length === 1 ? sjsUnsignedHtml : sjsDoneStateHtml;
+    queueMicrotask(() => details.onload({ status: 200, finalUrl: details.url, responseText: text, responseHeaders: '' }));
+    return { abort() {} };
+} });
+assert.equal(await sjsRecover.run("runDirectTarget(getBuiltInTargets().find(t=>t.id==='sijishe'))"), true);
+assert.equal(sjsRecoverCalls.filter(call => call.method === 'POST').length, 1);
+assert.equal(sjsRecoverCalls.length, 3, '异常 POST 回包仅做一次只读复查');
+
+const sjsUnknownCalls = [];
+const sjsBizFail = await createFixture({ request: details => {
+    sjsUnknownCalls.push({ method: details.method || 'GET', url: details.url });
+    const text = details.method === 'POST' ? JSON.stringify({ code: 'closed', message: '签到暂未开放', signed: false }) : sjsUnsignedHtml;
+    queueMicrotask(() => details.onload({ status: 200, finalUrl: details.url, responseText: text, responseHeaders: '' }));
+    return { abort() {} };
+} });
+assert.equal(await sjsBizFail.run("runDirectTarget(getBuiltInTargets().find(t=>t.id==='sijishe'))"), false);
+assert.equal(sjsUnknownCalls.filter(call => call.method === 'POST').length, 1, '业务失败不得重复提交');
+
+const sjsSlider = await createFixture({ request: details => {
+    queueMicrotask(() => details.onload({ status: 200, finalUrl: details.url, responseText: sjsSliderHtml, responseHeaders: '' }));
+    return { abort() {} };
+} });
+await sjsSlider.run("runDirectTarget(getBuiltInTargets().find(t=>t.id==='sijishe'))");
+assert.equal(sjsSlider.run("buildSignDebugExport('sijishe').logs[0].reason.reasonCode"), 'captcha');
+assert.equal(sjsSlider.tabs.length, 1, '出现滑块验证自动打开前台接续');
+
 const retry = await createFixture();
 retry.run(`globalThis.calls=[];
     siteConfigs.find(s=>s.key==='fxacg').directRun=async ctx=>{ calls.push(Date.now()); if(calls.length<3)throw signRequestError('network','暂时离线'); return taskActions(ctx).completeSign('fxacg','接口明确今日完成'); };

@@ -21,14 +21,14 @@ await context.addInitScript(() => {
     window.GM_registerMenuCommand = () => {}; window.GM_addStyle = () => {};
     window.GM_openInTab = (url, details) => { const tab = { url, details, closed: false, close() { this.closed = true; } }; __tabs.push(tab); return tab; };
     window.GM_xmlhttpRequest = details => {
-        __requests.push({ url: details.url, method: details.method || 'GET' });
+        __requests.push({ url: details.url, method: details.method || 'GET', ...(details.data !== undefined ? { data: details.data } : {}) });
         const next = __responses.shift();
         if (!next) throw new Error('样例未声明 GM 回包，禁止真实网络');
         queueMicrotask(() => details.onload({ status: 200, responseText: '', responseHeaders: '', ...next }));
         return { abort() {} };
     };
     window.fetch = async (url, options = {}) => {
-        __requests.push({ url: String(url), method: options.method || 'GET' });
+        __requests.push({ url: String(url), method: options.method || 'GET', ...(options.body !== undefined ? { body: options.body } : {}) });
         const next = __fetchResponses.shift();
         if (!next) throw new Error('样例未声明 fetch 回包，禁止真实网络');
         const response = new Response(next.text || '', { status: next.status || 200, headers: next.headers || { 'Content-Type': 'application/json' } });
@@ -646,6 +646,35 @@ try {
     assert.equal(await sijisheBlocked.evaluate(() => GM_getValue('BBSSignHelperDashboardStatus:2026-10-09:sijishe').reasonCode), 'permission', '统计beacon不误判为验证码');
     assert.equal(await sijisheBlocked.evaluate(() => __requests.length), 1, '本站页面受限不提交、不重试');
     await sijisheBlocked.close();
+    const sjsNewTotals = '<section class="xsj-sign-card xsj-sign-totals"><h2>签到动态</h2><div><span>今日已签</span><b data-sign-today="">23583</b></div></section>';
+    const sjsNewUnsigned = `<script>var discuz_uid = '257741';</script><a class="xsj-sign-top" data-sign-state="ready"><span data-sign-label="">去签到</span></a><main class="xsj-sign-page"><div class="xsj-sign-action" data-sign-action=""><form method="post" action="plugin.php?id=k_misign:sign&amp;operation=qiandao" data-sign-form=""><input type="hidden" name="formhash" value="NEW_FORM_SECRET"><button type="submit" class="xsj-sign-cta">立即签到</button></form><div data-sign-result hidden><span>今日已签</span></div></div>${sjsNewTotals}</main>`;
+    const sjsNewDone = `<script>var discuz_uid = '257741';</script><a class="xsj-sign-top" data-sign-state="done"><span data-sign-label="">已签 · 3天</span></a><main class="xsj-sign-page">${sjsNewTotals}</main>`;
+    const sijisheNewDirect = await pageFor('https://www.limestart.cn/');
+    await evaluate(sijisheNewDirect, "for (const target of getBuiltInTargets()) updateBuiltInTargetSetting(target.id,{enabled:target.id==='sijishe'}); showDashboard()");
+    await sijisheNewDirect.evaluate(({ html }) => { __responses.push(
+        { responseText: html },
+        { responseText: JSON.stringify({ code: 'ok', message: '签到成功', signed: true, days: 1136, lasted: 3, mdays: 20, rank: 88, reward: 200, lastreward: 200 }) }
+    ); }, { html: sjsNewUnsigned });
+    await sijisheNewDirect.getByRole('button', { name: '一键处理未完成', exact: true }).click();
+    await sijisheNewDirect.waitForFunction(() => __bbs("getRawTargetStatus('sijishe')?.status") === 'success');
+    const sjsNewDirectReqs = await sijisheNewDirect.evaluate(() => __requests);
+    assert.equal(sjsNewDirectReqs.length, 2, 'DOMParser 解析新版签到页并 POST 后直接确认成功');
+    assert.equal(sjsNewDirectReqs[1].method, 'POST');
+    assert.equal(sjsNewDirectReqs[1].url, 'https://sjsdd.com/plugin.php?id=k_misign:sign&operation=qiandao');
+    assert.equal(sjsNewDirectReqs[1].data, 'formhash=NEW_FORM_SECRET');
+    await sijisheNewDirect.close();
+    const sijisheNewPage = await pageFor('https://sjsdd.com/k_misign-sign.html');
+    await sijisheNewPage.evaluate(({ unsignedHtml, doneHtml }) => { __fetchResponses.push(
+        { text: unsignedHtml, headers: { 'Content-Type': 'text/html' } },
+        { text: 'bad-json', headers: { 'Content-Type': 'application/json' } },
+        { text: doneHtml, headers: { 'Content-Type': 'text/html' } }
+    ); }, { unsignedHtml: sjsNewUnsigned, doneHtml: sjsNewDone });
+    await runSite(sijisheNewPage, 'sijishe');
+    assert.equal(await result(sijisheNewPage, 'sijishe'), 'success', '站内页面 POST 回包异常后通过新版已签节点复查成功');
+    const sjsNewPagePosts = await sijisheNewPage.evaluate(() => __requests.filter(r => r.method === 'POST'));
+    assert.equal(sjsNewPagePosts.length, 1);
+    assert.equal(sjsNewPagePosts[0].body, 'formhash=NEW_FORM_SECRET');
+    await sijisheNewPage.close();
     const dog = await pageFor('https://www.acgndog.com/');
     await dog.evaluate(() => { __fetchResponses.push({ text: JSON.stringify({ user: { isLoggedIn: true }, _nonce: 'sample-redacted', customPointSignDaily: { signed: false } }) }, { text: JSON.stringify({ code: 0, msg: '签到成功' }) }, { text: JSON.stringify({ user: { isLoggedIn: true }, _nonce: 'sample-redacted', customPointSignDaily: { signed: true } }) }); });
     await runSite(dog, 'acgndog'); assert.equal(await result(dog, 'acgndog'), 'success');
