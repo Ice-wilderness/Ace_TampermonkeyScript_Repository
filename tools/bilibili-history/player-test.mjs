@@ -307,6 +307,77 @@ const cases = [
         p.videoWatchInterval = null; p.startVideoWatch(); video = media(); w.flushTimers();
         assert.equal(p.videoEl, video); p.destroy(); await w.StorageManager._queue;
         assert.equal(p.destroyed, true);
+    }],
+    ['复用无 src 媒体且错过 loadedmetadata 时，凭 manifest 与新媒体状态恢复记录且拒绝旧缓冲污染', async () => {
+        const w = instance(); await w.StorageManager.initialize();
+        let currentKey = key(1), manifest = { bvid: key(1), cid: 101 };
+        const video = media();
+        video.tagName = 'BWP-VIDEO'; video.currentSrc = ''; video.src = '';
+        video.duration = 268; video.currentTime = 268; video.ended = true;
+        w.context.window.player = { getManifest: () => manifest };
+        w.EpisodeResolver.getCurrentKey = () => currentKey; w.EpisodeResolver.getLatestRecord = () => null;
+        w.UIComponent.updateViewPanelProgress = () => {}; w.UIComponent.showViewPanel = () => {};
+        w.context.document.querySelector = () => video;
+        const p1 = new w.VideoPlayerObserver(); p1.bvId = key(1); p1.bindVideo(video); p1.hasPlayed = true;
+        await p1.saveProgress(); p1.destroy(); await w.StorageManager._queue;
+        assert.equal(w.StorageManager.getRecord(key(1)).percent, '100%');
+
+        // 切至第二集，但媒体仍冻结在第一集旧缓冲时，即使 manifest 已更新也不能误污染第二集。
+        currentKey = key(2); manifest = { bvid: key(2), cid: 202 };
+        const p2 = new w.VideoPlayerObserver(); p2.bvId = key(2); p2.bindVideo(video);
+        await w.StorageManager._queue;
+        assert.equal(p2.state, 'waiting');
+        assert.equal(w.StorageManager.getRecord(key(2)).status, '已访问');
+
+        // 新视频实际开始播放（未补发 loadedmetadata），随播放推进自动绑定并记录进度。
+        video.duration = 400; video.ended = false; video.paused = false; video.readyState = 4;
+        video.currentTime = 1; video.fire('timeupdate');
+        video.currentTime = 3; video.fire('timeupdate');
+        await w.StorageManager._queue;
+        assert.equal(p2.state, 'bound');
+        assert.equal(w.StorageManager.getRecord(key(2)).status, '已观看');
+        assert.equal(w.StorageManager.getRecord(key(2)).currentTime, '00:03');
+        p2.destroy();
+    }],
+    ['同视频换源进入 switching 后缺少 loadedmetadata 时随继续播放自动恢复', async () => {
+        const { w, p, video } = await setup(); await w.StorageManager._queue;
+        let manifest = { bvid: key(1), cid: 101 };
+        w.context.window.player = { getManifest: () => manifest };
+        video.duration = 268; video.currentTime = 3; video.readyState = 4;
+        await p.saveProgress();
+        assert.equal(w.StorageManager.getRecord(key(1)).percent, '1%');
+
+        // 模拟播放器切换清晰度更换 blob URL 且未补发 loadedmetadata。
+        video.currentSrc = 'synthetic-1080p';
+        video.currentTime = 20; video.fire('timeupdate');
+        assert.equal(p.state, 'switching');
+        video.currentTime = 21; video.fire('timeupdate');
+        assert.equal(p.state, 'bound');
+        video.currentTime = 134; await p.saveProgress();
+        assert.equal(w.StorageManager.getRecord(key(1)).percent, '50%');
+        p.destroy();
+    }],
+    ['自然播完触发 ended 立即保存 100% 并释放前台播放占用，且起播前 2 秒不空耗节流窗口', async () => {
+        const { w, p, video } = await setup(); await w.StorageManager._queue;
+        video.duration = 400; video.currentTime = 0.5; video.paused = false; video.ended = false;
+        video.fire('play'); video.fire('timeupdate');
+        await w.StorageManager._queue;
+        assert.equal(w.StorageManager.getRecord(key(1)).status, '已访问');
+
+        // 刚跨过 2 秒应立即首次保存，而非被 0.5s 时的无效调用锁死 15 秒。
+        video.currentTime = 3; video.fire('timeupdate');
+        await w.StorageManager._queue;
+        assert.equal(w.StorageManager.getRecord(key(1)).status, '已观看');
+        assert.equal(w.HistoryWorkPriority.players.size, 1);
+
+        // 模拟自然播完（paused 保持 false，ended 为 true）。
+        video.currentTime = 400; video.ended = true; video.fire('ended');
+        await w.StorageManager._queue;
+        assert.equal(w.StorageManager.getRecord(key(1)).percent, '100%');
+        assert.equal(w.HistoryWorkPriority.players.size, 0);
+        p.startVideoWatch(); w.flushTimers();
+        assert.equal(w.HistoryWorkPriority.players.size, 0);
+        p.destroy();
     }]
 ];
 let failed = 0;

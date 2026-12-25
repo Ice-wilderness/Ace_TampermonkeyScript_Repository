@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili视频观看历史记录
 // @namespace    Bilibili-video-History
-// @version      4.10.5
+// @version      4.10.6
 // @description  记录 Bilibili 视频观看进度，支持提示或自动续播、原生与 Bilibili Evolved 顶栏标记、分 P 悬停详情与标题刷新、左右贴边隐藏、历史管理、统计、JSON/CSV 导入导出与诊断、官方历史同步及可选 WebDAV 云同步与备份。
 // @author       Ice_wilderness
 // @match        https://www.bilibili.com/video/*
@@ -5840,7 +5840,8 @@
             this.generation = crypto.randomUUID(); this.state = 'waiting'; this.destroyed = false;
             this.onIdentityChange = onIdentityChange; this.cid = null;
             this.bvId = null; this.title = ''; this.videoEl = null; this.hasPlayed = false;
-            this._lastKnownState = null; this._source = ''; this._metadataSeen = false; this._mediaGeneration = 0; this._titleCheckedKey = '';
+            this._lastKnownState = null; this._source = ''; this._srcObject = null; this._metadataSeen = false; this._mediaGeneration = 0; this._titleCheckedKey = '';
+            this._observedPlayTime = null; this._metadataRecoveryPending = false; this._lastConfirmReject = '';
             this._lastSaveFailed = false;
             this._onResumeInput = event => {
                 if (event.isTrusted === false) return;
@@ -5859,18 +5860,43 @@
             this._onResumeReady = () => {
                 if (this._resumeStarted && this._resumePending && !this._autoResumeTimer && !this._cancelSeek) this.tryAutoResume();
             };
-            this._onPlay = () => { HistoryWorkPriority.playing(this.generation, !this.destroyed); this.hasPlayed = true; this.saveProgressDebounced(); };
+            this._onPlay = () => {
+                HistoryWorkPriority.playing(this.generation, !this.destroyed && this.videoEl?.ended !== true);
+                this.hasPlayed = true;
+                if ((this.state === 'waiting' || this.state === 'switching') && this.videoEl?.readyState >= 2) this.scheduleMediaConfirm(true, false);
+                const snap = this.capture();
+                if (snap && snap !== this._savedSnapshot) this.saveProgressDebounced();
+            };
             this._onTimeUpdate = () => {
-                HistoryWorkPriority.playing(this.generation, !this.destroyed && this.videoEl?.paused === false);
+                HistoryWorkPriority.playing(this.generation, this.isActivelyPlaying(this.videoEl));
                 if (this.videoEl?.currentTime > 0) this.hasPlayed = true;
+                if ((this.state === 'waiting' || this.state === 'switching') && this.trackPlaybackProgress(this.videoEl)) {
+                    this.confirmMedia({ allowReadyRecovery: true });
+                }
                 const snap = this.capture();
                 if (snap) {
                     this.backupSnapshotThrottled(snap);
                     this.previewProgressThrottled(snap);
+                    if (snap !== this._savedSnapshot) this.saveProgressDebounced();
                 }
-                this.saveProgressDebounced();
             };
-            this._onPause = () => { HistoryWorkPriority.playing(this.generation, false); this.capture(); this.persistSnapshot(); };
+            this._onPause = () => {
+                HistoryWorkPriority.playing(this.generation, false);
+                if ((this.state === 'waiting' || this.state === 'switching') && this.videoEl?.currentTime >= MIN_WATCH_SAVE_SECONDS) {
+                    this.confirmMedia({ allowReadyRecovery: true });
+                }
+                this.capture();
+                this.persistSnapshot();
+            };
+            this._onEnded = () => {
+                HistoryWorkPriority.playing(this.generation, false);
+                if (this.videoEl?.currentTime > 0) this.hasPlayed = true;
+                if (this.state === 'waiting' || this.state === 'switching') {
+                    this.confirmMedia({ allowReadyRecovery: true });
+                }
+                this.capture();
+                this.persistSnapshot();
+            };
             this._onVisibilityChange = () => {
                 if (document.visibilityState === 'hidden') {
                     this.capture();
@@ -5880,11 +5906,22 @@
                 }
             };
             this._onBeforeUnload = () => { HistoryWorkPriority.playing(this.generation, false); this.capture(); this.persistSnapshot(); };
-            this._onLoadStart = () => { HistoryWorkPriority.playing(this.generation, false); this.state = 'switching'; this._mediaGeneration++; this._metadataSeen = false; this.suspendResume(); };
+            this._onLoadStart = () => {
+                HistoryWorkPriority.playing(this.generation, false);
+                if (this._metadataTimer) { clearTimeout(this._metadataTimer); this._metadataTimer = null; this._metadataRecoveryPending = false; }
+                this.state = 'switching'; this._mediaGeneration++; this._metadataSeen = false; this._observedPlayTime = null;
+                this.suspendResume();
+                Utils.log('VideoPlayerObserver loadstart/emptied', `key=${this.bvId || 'none'}`);
+            };
             this._onMetadata = () => {
                 this._metadataSeen = true;
-                if (this._metadataTimer) clearTimeout(this._metadataTimer);
-                this._metadataTimer = setTimeout(() => this.confirmMedia(), 500);
+                this.scheduleMediaConfirm(false, true);
+            };
+            this._onMediaReady = () => {
+                this._onResumeReady();
+                if ((this.state === 'waiting' || this.state === 'switching') && this.videoEl?.readyState >= 2) {
+                    this.scheduleMediaConfirm(true, false);
+                }
             };
             this.backupSnapshotThrottled = Utils.throttle((snap) => {
                 if (snap && snap !== this._savedSnapshot) StorageManager.writeBackup(this.ensureSnapshotIdentity(snap));
@@ -5936,7 +5973,76 @@
                 if (!this.destroyed) this.bindVideo(video);
             }).catch(error => { if (!this.destroyed) Utils.warn('媒体尚未就绪，继续低频发现', error); });
         }
-        getCurrentVideo() { return document.querySelector('#bilibili-player video') || document.querySelector('bwp-video'); }
+        getCurrentVideo() {
+            if (typeof document.querySelectorAll === 'function') {
+                const candidates = Array.from(document.querySelectorAll('#bilibili-player video, #bilibili-player bwp-video, bwp-video'));
+                if (candidates.length > 1) {
+                    return candidates.find(el => el.paused === false && el.ended !== true && el.readyState >= 1)
+                        || candidates.find(el => el.readyState >= 1 && Number.isFinite(el.duration) && el.duration > 0)
+                        || candidates.find(el => el.currentSrc || el.src || el.srcObject)
+                        || candidates[0];
+                }
+                if (candidates.length === 1) return candidates[0];
+            }
+            return document.querySelector('#bilibili-player video') || document.querySelector('bwp-video');
+        }
+        getMediaSource(video = this.videoEl) { return video?.currentSrc || video?.src || ''; }
+        isActivelyPlaying(video = this.videoEl) { return !this.destroyed && !!video && video.paused === false && video.ended !== true; }
+        getLiveManifestIdentity() {
+            const manifest = EpisodeResolver.getPlayerManifest();
+            if (!manifest) return null;
+            const base = manifest.bvid ? VideoKey.base(manifest.bvid)
+                : (manifest.aid !== undefined && manifest.aid !== null ? `av${manifest.aid}` : '');
+            const cid = manifest.cid !== undefined && manifest.cid !== null ? String(manifest.cid) : null;
+            return { base, cid };
+        }
+        trackPlaybackProgress(video = this.videoEl) {
+            if (!this.isActivelyPlaying(video)) return false;
+            const current = video.currentTime;
+            if (!Number.isFinite(current) || current <= 0) return false;
+            if (this._observedPlayTime === null || current < this._observedPlayTime) {
+                this._observedPlayTime = current;
+                return false;
+            }
+            return current - this._observedPlayTime >= 0.5;
+        }
+        isRetiredMediaReplaced(video, source, retired) {
+            if (!retired || retired.key === this.bvId) return true;
+            if (this._metadataSeen) return true;
+            if (source && source !== retired.source) return true;
+            if (video.srcObject && video.srcObject !== retired.srcObject) return true;
+            const live = this.getLiveManifestIdentity();
+            if (live && retired.cid && live.cid && live.cid === retired.cid) return false;
+            if (live && retired.manifestBase && live.base && live.base === retired.manifestBase
+                && VideoKey.base(this.bvId) !== retired.manifestBase) return false;
+            const duration = video.duration, currentTime = video.currentTime;
+            const durationChanged = retired.duration !== null && Number.isFinite(duration) && duration > 0
+                && Math.abs(duration - retired.duration) > 1;
+            const timeRewound = retired.currentTime !== null && retired.currentTime > 2
+                && Number.isFinite(currentTime) && currentTime < retired.currentTime - 1;
+            const playbackProgressed = this._observedPlayTime !== null
+                && Number.isFinite(currentTime) && currentTime - this._observedPlayTime >= 0.5;
+            return durationChanged || timeRewound || playbackProgressed;
+        }
+        scheduleMediaConfirm(allowReadyRecovery = false, resetTimer = false) {
+            if (this.destroyed) return;
+            if (allowReadyRecovery) this._metadataRecoveryPending = true;
+            if (this._metadataTimer) {
+                if (!resetTimer) return;
+                clearTimeout(this._metadataTimer);
+            }
+            this._metadataTimer = setTimeout(() => {
+                const recovery = this._metadataRecoveryPending;
+                this._metadataTimer = null;
+                this._metadataRecoveryPending = false;
+                this.confirmMedia({ allowReadyRecovery: recovery });
+            }, 500);
+        }
+        logConfirmReject(reason) {
+            if (this._lastConfirmReject === reason) return;
+            this._lastConfirmReject = reason;
+            Utils.log('VideoPlayerObserver.confirmMedia deferred', `key=${this.bvId || 'none'}`, reason);
+        }
         waitForVideo(timeout = 10000) {
             return new Promise((resolve, reject) => {
                 const video = this.getCurrentVideo(); if (video) { resolve(video); return; }
@@ -5956,28 +6062,48 @@
             this.prepareResume(); this.suspendResume();
             this.ensureVisitedRecord();
             this.persistSnapshot(); this.unbindVideoEvents(this.videoEl);
-            this.videoEl = video; this._mediaGeneration++; this._metadataSeen = false; this.state = 'waiting';
+            this.videoEl = video; this._mediaGeneration++; this._metadataSeen = false; this._observedPlayTime = null; this._lastConfirmReject = ''; this.state = 'waiting';
             VideoPlayerObserver.active = this;
-            HistoryWorkPriority.playing(this.generation, video.paused === false);
+            HistoryWorkPriority.playing(this.generation, this.isActivelyPlaying(video));
             this.bindEvents();
-            const source = video.currentSrc || video.src || '';
+            const source = this.getMediaSource(video);
             const retired = VideoPlayerObserver.retired.get(video);
+            const hasLiveManifest = !!EpisodeResolver.getPlayerManifest();
             if (!retired
-                || (retired.key === this.bvId && retired.source === source)
-                || (retired.key !== this.bvId && source && source !== retired.source)) this.confirmMedia();
+                || (retired.key === this.bvId && retired.source === source && (video.srcObject || null) === (retired.srcObject || null))
+                || (retired.key !== this.bvId && hasLiveManifest && this.isRetiredMediaReplaced(video, source, retired))) this.confirmMedia();
         }
-        confirmMedia() {
-            if (!this.identityMatches() || !this.videoEl || this.videoEl.readyState < 1) return false;
-            const source = this.videoEl.currentSrc || this.videoEl.src || '';
+        confirmMedia({ allowReadyRecovery = false } = {}) {
+            if (!this.identityMatches()) { this.logConfirmReject('identity-mismatch'); return false; }
+            if (!this.videoEl || this.videoEl.readyState < 1) { this.logConfirmReject(`readyState=${this.videoEl?.readyState ?? 'none'}`); return false; }
+            const source = this.getMediaSource(this.videoEl);
             const retired = VideoPlayerObserver.retired.get(this.videoEl);
-            if (retired && retired.key !== this.bvId && !this._metadataSeen && (!source || source === retired.source)) return false;
-            if (this.state === 'switching' && !this._metadataSeen) return false;
-            this.state = 'bound'; this._source = source;
-            if (this.videoEl.paused === false && this.videoEl.currentTime > 0) this.hasPlayed = true;
+            if (retired && retired.key !== this.bvId && !this.isRetiredMediaReplaced(this.videoEl, source, retired)) {
+                this.logConfirmReject(`retired-unchanged tag=${(this.videoEl.tagName || '').toLowerCase()} src=${source ? 'set' : 'empty'} meta=${this._metadataSeen}`);
+                return false;
+            }
+            if (this.state === 'switching' && !this._metadataSeen) {
+                const readySameVideo = allowReadyRecovery
+                    && this.videoEl.readyState >= 2
+                    && Number.isFinite(this.videoEl.duration) && this.videoEl.duration > 0;
+                if (!readySameVideo) {
+                    this.logConfirmReject(`switching-wait-meta readyState=${this.videoEl.readyState} recovery=${allowReadyRecovery}`);
+                    return false;
+                }
+            }
+            this.state = 'bound'; this._source = source; this._srcObject = this.videoEl.srcObject || null;
+            this._observedPlayTime = null; this._lastConfirmReject = '';
+            if (this._metadataTimer) { clearTimeout(this._metadataTimer); this._metadataTimer = null; this._metadataRecoveryPending = false; }
+            if ((this.videoEl.paused === false || this.videoEl.ended === true) && this.videoEl.currentTime > 0) this.hasPlayed = true;
             const manifest = EpisodeResolver.getPlayerManifest();
             const initialState = VideoKey.base(this.bvId) === EpisodeResolver.documentBase ? EpisodeResolver.getInitialState() : null;
             const liveCid = manifest?.cid ?? initialState?.cid;
             this.cid = liveCid !== undefined && liveCid !== null ? String(liveCid) : null;
+            Utils.log('VideoPlayerObserver.confirmMedia bound',
+                `key=${this.bvId}`, `tag=${(this.videoEl.tagName || '').toLowerCase()}`,
+                `cid=${this.cid || 'none'}`, `src=${source ? 'set' : 'empty'}`,
+                `srcObj=${this._srcObject ? 'set' : 'none'}`, `readyState=${this.videoEl.readyState}`,
+                `meta=${this._metadataSeen}`, `recovery=${allowReadyRecovery}`);
             this.title = this.getConfirmedTitle() || this.title;
             this.ensureVisitedRecord();
             this.completeMissingTitle();
@@ -6001,7 +6127,8 @@
         resumeValid(video, generation) {
             return this.state === 'bound' && this.identityMatches() && this.videoEl === video
                 && video === this.getCurrentVideo() && this._mediaGeneration === generation
-                && (video.currentSrc || video.src || '') === this._source;
+                && this.getMediaSource(video) === this._source
+                && (video.srcObject || null) === this._srcObject;
         }
         hasExplicitStart() {
             const url = new URL(location.href);
@@ -6182,7 +6309,13 @@
         }
         capture() {
             if (this._resumePending || this.state !== 'bound' || !this.identityMatches() || !this.videoEl || !this.hasPlayed) return null;
-            if ((this.videoEl.currentSrc || this.videoEl.src || '') !== this._source) { this.state = 'switching'; return null; }
+            if (this.getMediaSource(this.videoEl) !== this._source || (this.videoEl.srcObject || null) !== this._srcObject) {
+                const current = this.videoEl.currentTime;
+                this.state = 'switching'; this._mediaGeneration++; this._metadataSeen = false;
+                this._observedPlayTime = this.isActivelyPlaying(this.videoEl) && Number.isFinite(current) && current > 0 ? current : null;
+                Utils.log('VideoPlayerObserver source changed -> switching', `key=${this.bvId || 'none'}`);
+                return null;
+            }
             const current = this.videoEl.currentTime, duration = this.videoEl.duration;
             if (!Number.isFinite(current) || !Number.isFinite(duration) || duration <= 0 || current < MIN_WATCH_SAVE_SECONDS) return null;
             const seconds = Math.floor(current), percent = Math.min(100, Math.round(current / duration * 100)) + '%';
@@ -6263,17 +6396,26 @@
                 if (!this.bvId) { this.bvId = EpisodeResolver.getCurrentKey(); if (this.bvId) this.setupRecord(); }
                 if (this.bvId && this._titleCheckedKey !== `${this.bvId}:${StorageManager._dataVersion}`) this.completeMissingTitle(true);
                 const video = this.getCurrentVideo();
-                HistoryWorkPriority.playing(this.generation, video?.paused === false);
+                HistoryWorkPriority.playing(this.generation, this.isActivelyPlaying(video));
                 if (video !== this.videoEl) this.bindVideo(video);
-                if (this.state === 'waiting' || (this.state === 'switching' && this._metadataSeen)) this.confirmMedia();
-                if (video && !video.paused) {
+                if (video && (this.state === 'waiting' || this.state === 'switching')) {
+                    const progressed = this.trackPlaybackProgress(video);
+                    const allowReadyRecovery = progressed || (video.readyState >= 2 && (this._metadataSeen || video.ended === true));
+                    if (this.state === 'waiting' || this._metadataSeen || allowReadyRecovery) {
+                        this.confirmMedia({ allowReadyRecovery });
+                    }
+                }
+                if (video && this.isActivelyPlaying(video)) {
                     this.hasPlayed = true;
                     const snap = this.capture();
                     if (snap) {
                         this.backupSnapshotThrottled(snap);
                         this.previewProgressThrottled(snap);
+                        if (snap !== this._savedSnapshot) this.saveProgressDebounced();
                     }
-                    this.saveProgressDebounced();
+                } else if (video && video.ended === true && this.state === 'bound' && this.hasPlayed) {
+                    const snap = this.capture();
+                    if (snap && snap !== this._savedSnapshot) this.persistSnapshot(snap);
                 }
             }, 5000);
         }
@@ -6282,19 +6424,40 @@
             window.addEventListener('beforeunload', this._onBeforeUnload);
             document.addEventListener('visibilitychange', this._onVisibilityChange);
         }
-        events() { return [['play', this._onPlay], ['timeupdate', this._onTimeUpdate], ['pause', this._onPause], ['loadstart', this._onLoadStart], ['emptied', this._onLoadStart], ['loadedmetadata', this._onMetadata], ['seeking', this._onSeeking], ['seeked', this._onResumeReady], ['durationchange', this._onResumeReady], ['canplay', this._onResumeReady]]; }
+        events() {
+            return [
+                ['play', this._onPlay], ['playing', this._onMediaReady], ['timeupdate', this._onTimeUpdate],
+                ['pause', this._onPause], ['ended', this._onEnded], ['loadstart', this._onLoadStart],
+                ['emptied', this._onLoadStart], ['loadedmetadata', this._onMetadata], ['loadeddata', this._onMediaReady],
+                ['seeking', this._onSeeking], ['seeked', this._onResumeReady], ['durationchange', this._onResumeReady],
+                ['canplay', this._onMediaReady]
+            ];
+        }
         unbindVideoEvents(video) { if (video) for (const [event, fn] of this.events()) video.removeEventListener(event, fn); }
         destroy() {
             if (this.destroyed) return;
-            this.destroyed = true; this.state = 'destroyed';
+            this.destroyed = true;
+            const wasBound = this.state === 'bound';
+            this.state = 'destroyed';
             HistoryWorkPriority.playing(this.generation, false);
-            if (this.videoEl) VideoPlayerObserver.retired.set(this.videoEl, { key: this.bvId, source: this._source });
+            if (this.videoEl && (wasBound || !VideoPlayerObserver.retired.has(this.videoEl))) {
+                const duration = this.videoEl.duration, currentTime = this.videoEl.currentTime;
+                VideoPlayerObserver.retired.set(this.videoEl, {
+                    key: this.bvId,
+                    source: wasBound ? this._source : this.getMediaSource(this.videoEl),
+                    srcObject: wasBound ? this._srcObject : (this.videoEl.srcObject || null),
+                    cid: this.cid,
+                    manifestBase: VideoKey.base(this.bvId),
+                    duration: Number.isFinite(duration) && duration > 0 ? duration : null,
+                    currentTime: Number.isFinite(currentTime) ? currentTime : null
+                });
+            }
             this.persistSnapshot(); this.unbindVideoEvents(this.videoEl);
             window.removeEventListener('beforeunload', this._onBeforeUnload);
             document.removeEventListener('visibilitychange', this._onVisibilityChange);
             this._cancelWait?.(); this.cancelResume();
             if (VideoPlayerObserver.active === this) VideoPlayerObserver.active = null;
-            clearInterval(this.videoWatchInterval); clearTimeout(this._metadataTimer);
+            clearInterval(this.videoWatchInterval); clearTimeout(this._metadataTimer); this._metadataTimer = null; this._metadataRecoveryPending = false;
         }
     }
 
@@ -7962,16 +8125,24 @@
                 routeCheckScheduled = false;
                 if (this.currentUrl === location.href) return;
                 // 追加追踪参数不改变视频身份，保留媒体绑定和正在进行的保存。
+                const prevKey = this.playerObserver?.bvId ? VideoKey.normalize(this.playerObserver.bvId) : '';
                 const routeKey = this.getRouteVideoKey();
+                const normalizedRouteKey = routeKey ? VideoKey.normalize(routeKey) : '';
                 if (VideoKey.base(routeKey) !== EpisodeResolver.documentBase) EpisodeResolver.documentBase = '';
-                if (!isVideoPageRoute() || !routeKey || VideoKey.normalize(this.playerObserver?.bvId) !== VideoKey.normalize(routeKey)) {
+                if (!isVideoPageRoute() || !normalizedRouteKey || prevKey !== normalizedRouteKey) {
                     this.playerObserver?.destroy(); this.playerObserver = null;
                 }
                 this.currentUrl = location.href;
                 Utils.log('Route changed:', this.currentUrl);
+                // 跨视频或显式分 P 切换时立即接管播放会话，避免 500ms 盲窗错过 loadedmetadata。
+                const initNow = isVideoPageRoute() && normalizedRouteKey
+                    && (!prevKey || VideoKey.base(normalizedRouteKey) !== VideoKey.base(prevKey) || VideoKey.page(normalizedRouteKey) > 1);
+                if (initNow) {
+                    this.checkAndInitVideoPage();
+                }
                 setTimeout(() => {
                     const done = Utils.debugTime('AppController.locationchange delayed refresh');
-                    this.checkAndInitVideoPage();
+                    if (!initNow) this.checkAndInitVideoPage();
                     UIComponent.showQuickEntry();
                     HistoryPageSync.refreshControl();
                     if (this.domWatcher) {
