@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili视频观看历史记录
 // @namespace    Bilibili-video-History
-// @version      4.10.6
+// @version      4.10.7
 // @description  记录 Bilibili 视频观看进度，支持提示或自动续播、原生与 Bilibili Evolved 顶栏标记、分 P 悬停详情与标题刷新、左右贴边隐藏、历史管理、统计、JSON/CSV 导入导出与诊断、官方历史同步及可选 WebDAV 云同步与备份。
 // @author       Ice_wilderness
 // @match        https://www.bilibili.com/video/*
@@ -4524,12 +4524,12 @@
             const seconds = Utils.resumeSeconds(record?.currentTime);
             if (seconds === null) return;
             const observer = VideoPlayerObserver.active;
-            const video = document.querySelector('#bilibili-player video, bwp-video');
+            const video = VideoPlayerObserver.findPlayerVideo();
             if (!video) return;
             observer?.cancelResume();
             const key = EpisodeResolver.getCurrentKey();
             const valid = () => EpisodeResolver.getCurrentKey() === key
-                && video === document.querySelector('#bilibili-player video, bwp-video');
+                && video === VideoPlayerObserver.findPlayerVideo();
             const cancel = UIComponent.seekVideo(video, seconds, { isValid: valid, play: true,
                 onSuccess: () => UIComponent.toast(`已跳转到 ${record.currentTime}`, 'success', 2000),
                 onFailure: () => { if (valid()) UIComponent.toast('未能恢复进度，请稍后重试', 'info'); } });
@@ -5836,12 +5836,51 @@
         static retired = new WeakMap();
         static active = null;
         static metrics = { activeSaves: 0, coalesced: 0, completed: 0, failed: 0 };
+        static isAuxiliaryStreamMedia(el) {
+            if (!el) return false;
+            const srcObj = el.srcObject;
+            if (srcObj && ((typeof MediaStream !== 'undefined' && srcObj instanceof MediaStream)
+                || typeof srcObj.getTracks === 'function'
+                || typeof srcObj.getVideoTracks === 'function')) {
+                return true;
+            }
+            if (el.duration === Infinity && !el.currentSrc && !el.src) return true;
+            return false;
+        }
+        static isMainPlayerContainerMedia(el) {
+            return !!el?.closest?.('.bpx-player-video-wrap, .bpx-player-video-perch, .bilibili-player-video');
+        }
+        static hasFiniteDuration(el) {
+            return !!el && Number.isFinite(el.duration) && el.duration > 0;
+        }
+        static findPlayerVideo() {
+            if (typeof document.querySelectorAll === 'function') {
+                const unique = [...new Set(document.querySelectorAll('#bilibili-player video, #bilibili-player bwp-video, .bpx-player-container video, bwp-video'))];
+                const candidates = unique.filter(el => !VideoPlayerObserver.isAuxiliaryStreamMedia(el));
+                if (candidates.length === 1) return candidates[0];
+                if (candidates.length > 1) {
+                    const score = (el) => {
+                        let s = 0;
+                        if (VideoPlayerObserver.isMainPlayerContainerMedia(el)) s += 100;
+                        if (VideoPlayerObserver.hasFiniteDuration(el)) s += 40;
+                        if (el.currentSrc || el.src) s += 20;
+                        if (el.readyState >= 1) s += 10;
+                        if (el.paused === false && el.ended !== true) s += 5;
+                        return s;
+                    };
+                    return candidates.slice().sort((a, b) => score(b) - score(a))[0];
+                }
+                if (unique.length > 0) return null;
+            }
+            const fallback = document.querySelector('#bilibili-player video') || document.querySelector('bwp-video');
+            return VideoPlayerObserver.isAuxiliaryStreamMedia(fallback) ? null : fallback;
+        }
         constructor(onIdentityChange = null) {
             this.generation = crypto.randomUUID(); this.state = 'waiting'; this.destroyed = false;
             this.onIdentityChange = onIdentityChange; this.cid = null;
             this.bvId = null; this.title = ''; this.videoEl = null; this.hasPlayed = false;
             this._lastKnownState = null; this._source = ''; this._srcObject = null; this._metadataSeen = false; this._mediaGeneration = 0; this._titleCheckedKey = '';
-            this._observedPlayTime = null; this._metadataRecoveryPending = false; this._lastConfirmReject = '';
+            this._observedPlayTime = null; this._metadataRecoveryPending = false; this._lastConfirmReject = ''; this._lastCaptureSkip = '';
             this._lastSaveFailed = false;
             this._onResumeInput = event => {
                 if (event.isTrusted === false) return;
@@ -5973,19 +6012,7 @@
                 if (!this.destroyed) this.bindVideo(video);
             }).catch(error => { if (!this.destroyed) Utils.warn('媒体尚未就绪，继续低频发现', error); });
         }
-        getCurrentVideo() {
-            if (typeof document.querySelectorAll === 'function') {
-                const candidates = Array.from(document.querySelectorAll('#bilibili-player video, #bilibili-player bwp-video, bwp-video'));
-                if (candidates.length > 1) {
-                    return candidates.find(el => el.paused === false && el.ended !== true && el.readyState >= 1)
-                        || candidates.find(el => el.readyState >= 1 && Number.isFinite(el.duration) && el.duration > 0)
-                        || candidates.find(el => el.currentSrc || el.src || el.srcObject)
-                        || candidates[0];
-                }
-                if (candidates.length === 1) return candidates[0];
-            }
-            return document.querySelector('#bilibili-player video') || document.querySelector('bwp-video');
-        }
+        getCurrentVideo() { return VideoPlayerObserver.findPlayerVideo(); }
         getMediaSource(video = this.videoEl) { return video?.currentSrc || video?.src || ''; }
         isActivelyPlaying(video = this.videoEl) { return !this.destroyed && !!video && video.paused === false && video.ended !== true; }
         getLiveManifestIdentity() {
@@ -6075,7 +6102,8 @@
         }
         confirmMedia({ allowReadyRecovery = false } = {}) {
             if (!this.identityMatches()) { this.logConfirmReject('identity-mismatch'); return false; }
-            if (!this.videoEl || this.videoEl.readyState < 1) { this.logConfirmReject(`readyState=${this.videoEl?.readyState ?? 'none'}`); return false; }
+            if (!this.videoEl || VideoPlayerObserver.isAuxiliaryStreamMedia(this.videoEl)) { this.logConfirmReject('aux-stream-media'); return false; }
+            if (this.videoEl.readyState < 1) { this.logConfirmReject(`readyState=${this.videoEl.readyState}`); return false; }
             const source = this.getMediaSource(this.videoEl);
             const retired = VideoPlayerObserver.retired.get(this.videoEl);
             if (retired && retired.key !== this.bvId && !this.isRetiredMediaReplaced(this.videoEl, source, retired)) {
@@ -6092,18 +6120,20 @@
                 }
             }
             this.state = 'bound'; this._source = source; this._srcObject = this.videoEl.srcObject || null;
-            this._observedPlayTime = null; this._lastConfirmReject = '';
+            this._observedPlayTime = null; this._lastConfirmReject = ''; this._lastCaptureSkip = '';
             if (this._metadataTimer) { clearTimeout(this._metadataTimer); this._metadataTimer = null; this._metadataRecoveryPending = false; }
             if ((this.videoEl.paused === false || this.videoEl.ended === true) && this.videoEl.currentTime > 0) this.hasPlayed = true;
             const manifest = EpisodeResolver.getPlayerManifest();
             const initialState = VideoKey.base(this.bvId) === EpisodeResolver.documentBase ? EpisodeResolver.getInitialState() : null;
             const liveCid = manifest?.cid ?? initialState?.cid;
             this.cid = liveCid !== undefined && liveCid !== null ? String(liveCid) : null;
+            const durText = Number.isFinite(this.videoEl.duration) ? Math.round(this.videoEl.duration) : String(this.videoEl.duration);
             Utils.log('VideoPlayerObserver.confirmMedia bound',
                 `key=${this.bvId}`, `tag=${(this.videoEl.tagName || '').toLowerCase()}`,
                 `cid=${this.cid || 'none'}`, `src=${source ? 'set' : 'empty'}`,
-                `srcObj=${this._srcObject ? 'set' : 'none'}`, `readyState=${this.videoEl.readyState}`,
-                `meta=${this._metadataSeen}`, `recovery=${allowReadyRecovery}`);
+                `srcObj=${this._srcObject ? 'set' : 'none'}`, `dur=${durText}`,
+                `wrap=${VideoPlayerObserver.isMainPlayerContainerMedia(this.videoEl)}`,
+                `readyState=${this.videoEl.readyState}`, `meta=${this._metadataSeen}`, `recovery=${allowReadyRecovery}`);
             this.title = this.getConfirmedTitle() || this.title;
             this.ensureVisitedRecord();
             this.completeMissingTitle();
@@ -6409,9 +6439,16 @@
                     this.hasPlayed = true;
                     const snap = this.capture();
                     if (snap) {
+                        this._lastCaptureSkip = '';
                         this.backupSnapshotThrottled(snap);
                         this.previewProgressThrottled(snap);
                         if (snap !== this._savedSnapshot) this.saveProgressDebounced();
+                    } else if (this.state === 'bound') {
+                        const skipReason = `cur=${Number.isFinite(video.currentTime) ? Math.floor(video.currentTime) : String(video.currentTime)} dur=${Number.isFinite(video.duration) ? Math.round(video.duration) : String(video.duration)} resume=${!!this._resumePending}`;
+                        if (this._lastCaptureSkip !== skipReason) {
+                            this._lastCaptureSkip = skipReason;
+                            Utils.log('VideoPlayerObserver.capture skipped', `key=${this.bvId || 'none'}`, skipReason);
+                        }
                     }
                 } else if (video && video.ended === true && this.state === 'bound' && this.hasPlayed) {
                     const snap = this.capture();
@@ -7898,7 +7935,7 @@
             const waitForPlayerSettled = (next) => {
                 if (this._domStarted) return;
                 if (!isVideoPageRoute()) { next(); return; }
-                const findMedia = () => document.querySelector('#bilibili-player video, .bpx-player-container video, bwp-video');
+                const findMedia = () => VideoPlayerObserver.findPlayerVideo();
                 const initialMedia = findMedia();
                 if (initialMedia && initialMedia.readyState >= 1) { next(); return; }
                 Utils.log('AppController.waitForPlayerSettled waiting for video player');

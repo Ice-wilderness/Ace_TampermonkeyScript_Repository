@@ -378,6 +378,36 @@ const cases = [
         p.startVideoWatch(); w.flushTimers();
         assert.equal(w.HistoryWorkPriority.players.size, 0);
         p.destroy();
+    }],
+    ['播放器内存在前置 MediaStream 氛围灯/辅助 video 时仍精准绑定主视频并持续记录进度', async () => {
+        const w = instance(); await w.StorageManager.initialize();
+        const auxVideo = media();
+        auxVideo.tagName = 'VIDEO'; auxVideo.currentSrc = ''; auxVideo.src = '';
+        auxVideo.srcObject = { getTracks: () => [{}], getVideoTracks: () => [{}] };
+        auxVideo.duration = Infinity; auxVideo.currentTime = 0; auxVideo.readyState = 4; auxVideo.paused = false;
+        const mainVideo = media();
+        mainVideo.tagName = 'VIDEO'; mainVideo.currentSrc = 'blob:https://www.bilibili.com/main-1';
+        mainVideo.duration = 395; mainVideo.currentTime = 12; mainVideo.readyState = 4; mainVideo.paused = false;
+        mainVideo.closest = selector => selector.includes('.bpx-player-video-wrap') ? {} : null;
+
+        w.context.document.querySelectorAll = () => [auxVideo, mainVideo];
+        w.EpisodeResolver.getCurrentKey = () => key(1); w.EpisodeResolver.getLatestRecord = () => null;
+        w.UIComponent.updateViewPanelProgress = () => {}; w.UIComponent.showViewPanel = () => {};
+        const p = new w.VideoPlayerObserver(); p.bvId = key(1);
+        assert.equal(p.getCurrentVideo(), mainVideo);
+        p.bindVideo(p.getCurrentVideo()); p.hasPlayed = true;
+        await p.saveProgress();
+        assert.equal(w.StorageManager.getRecord(key(1)).status, '已观看');
+        assert.equal(w.StorageManager.getRecord(key(1)).currentTime, '00:12');
+
+        // 即使主视频已播完，轮询也不得改绑到仍在运行的 MediaStream 辅助 video。
+        mainVideo.currentTime = 395; mainVideo.ended = true; mainVideo.fire('ended');
+        p.startVideoWatch(); w.flushTimers();
+        await w.StorageManager._queue;
+        assert.equal(p.videoEl, mainVideo);
+        assert.equal(w.StorageManager.getRecord(key(1)).percent, '100%');
+        assert.equal(w.HistoryWorkPriority.players.size, 0);
+        p.destroy();
     }]
 ];
 let failed = 0;
