@@ -35,7 +35,7 @@ export async function createFixture(options = {}) {
     };
     const context = {
         console: { log() {}, error() {} }, Date: ClockDate, URL, URLSearchParams,
-        TextDecoder, Headers, Response, Blob, AbortController, crypto: globalThis.crypto,
+        TextDecoder, TextEncoder, DecompressionStream: globalThis.DecompressionStream, Headers, Response, Blob, AbortController, crypto: globalThis.crypto,
         location: { hostname: 'www.limestart.cn', href: 'https://www.limestart.cn/', pathname: '/', search: '' },
         document, history: { replaceState() {} },
         sessionStorage: { getItem: key => sessions.get(key) || null, setItem: (key, val) => sessions.set(key, val), removeItem: key => sessions.delete(key) },

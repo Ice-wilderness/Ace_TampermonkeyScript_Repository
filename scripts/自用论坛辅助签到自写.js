@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【自写】自用论坛辅助签到自写
 // @namespace    bbshelperforme
-// @version      2.27.1
+// @version      2.28.0
 // @description  论坛辅助签到工具 - 支持 limestart 签到控制台、多站独立签到、状态复查与配置备份恢复
 // @author       Ice_wilderness
 // @match        https://www.limestart.cn/*
@@ -25,11 +25,13 @@
 // @match        http*://www.fufugal.com/*
 // @match        https://www.sehuatang.org/*
 // @match        *://sstm.moe/*
+// @match        https://sxsy31.com/*
 // @connect      feixueacg.org
 // @connect      www.south-plus.net
 // @connect      www.sl-asmr.com
 // @connect      bbs.99gal.com
 // @connect      sjsdd.com
+// @connect      sxsy31.com
 // @grant        unsafeWindow
 // @grant        GM_getValue
 // @grant        GM_addValueChangeListener
@@ -440,6 +442,7 @@
             case 'fxacg': signed = await runFeixueApiSign(debugContext, true); break;
             case 'galGameXNew': signed = await runGalgameXNewApiSign(debugContext, true); break;
             case 'southplus': signed = await runSouthPlusApiSign(debugContext, true); break;
+            case 'sxsy': signed = await runSxsyApiSign(debugContext, true); break;
             case 'sl-asmr': actions.recordTargetStatus(site.key, 'result-unknown', { stage: 'verify', reasonCode: 'readonly-unavailable', message: '此站点暂无可靠的只读结果入口；请前台核对并人工确认，不重复领取奖励' }); break;
             case 'soushuba': signed = Boolean(document.querySelector('a[href*="member.php?mod=logging"][href*="action=logout"]')) || Number(unsafeWindow.discuz_uid) > 0; break;
         }
@@ -1164,12 +1167,30 @@
         }
     }
 
-    function getDebugGmResponseText(response) {
-        if (response?.response instanceof ArrayBuffer) {
-            return truncateDebugText(redactDebugText(decodeDebugArrayBuffer(response.response, getDebugResponseHeaderText(response))));
+    function toUint8Bytes(value) {
+        if (!value) return null;
+        if (value instanceof Uint8Array) return value;
+        if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+        if (value instanceof ArrayBuffer || Object.prototype.toString.call(value) === '[object ArrayBuffer]') return new Uint8Array(value);
+        return null;
+    }
+
+    function getDebugGmResponseText(response, { forClassify = false } = {}) {
+        const headers = getDebugResponseHeaderText(response);
+        const contentType = headers.match(/^\s*content-type\s*:\s*([^\r\n;]+)/im)?.[1]?.trim() || '';
+        const bytes = toUint8Bytes(response?.response);
+        if (bytes) {
+            if (contentType && !DEBUG_TEXT_RESPONSE_RE.test(contentType) && Number(response?.status) >= 200 && Number(response?.status) < 300) {
+                return forClassify ? '' : `[${contentType} body omitted (${bytes.byteLength} bytes)]`;
+            }
+            return truncateDebugText(redactDebugText(decodeDebugArrayBuffer(bytes, headers)));
         }
-        if (typeof response?.responseText === 'string') {
-            return truncateDebugText(redactDebugText(response.responseText));
+        let responseText = '';
+        try {
+            if (typeof response?.responseText === 'string') responseText = response.responseText;
+        } catch (err) { /* arraybuffer 模式下读取 responseText 可能抛 InvalidStateError。 */ }
+        if (responseText) {
+            return truncateDebugText(redactDebugText(responseText));
         }
         return '';
     }
@@ -1365,7 +1386,7 @@
         const startedAt = Date.now();
         let elapsedBeforePhase = 0;
         let requestChecks = 0;
-        const remote = ['uugg', 'acgndog', 'vik', 'kfpromax', 'sijishe', 'fxacg', 'galGameXNew'].includes(site.key);
+        const remote = ['uugg', 'acgndog', 'vik', 'kfpromax', 'sijishe', 'fxacg', 'galGameXNew', 'sxsy'].includes(site.key);
         const context = requestContexts.get(site.key);
         for (const phase of SIGN_RECHECK_SCHEDULE) {
             const phaseEndAt = startedAt + elapsedBeforePhase + phase.durationMs;
@@ -1459,7 +1480,7 @@
                         debugEntry.response = getDebugGmResponseText(response);
                         debugEntry.durationMs = Date.now() - startedAt;
                     }
-                    const error = classifyHttpResponse(response.status, getDebugGmResponseText(response), response.responseHeaders, response.finalUrl || details.url);
+                    const error = classifyHttpResponse(response.status, getDebugGmResponseText(response, { forClassify: true }), response.responseHeaders, response.finalUrl || details.url);
                     finish(error && Object.assign(error, { httpStatus: response.status, response }), response);
                 },
                 onerror: (err) => {
@@ -3087,6 +3108,489 @@
         return false;
     }
 
+    const SXSY_SIGN_PAGE = 'https://sxsy31.com/plugin.php?id=sx_signin:index';
+    const SXSY_CAPTCHA_ATTEMPTS = 5;
+    const SXSY_CAPTCHA_SLOT_COLORS = [
+        [230, 126, 34],
+        [52, 152, 219],
+        [39, 174, 96],
+        [142, 68, 173]
+    ];
+    // 尚香书苑签到验证码使用固定 2×2 放大点阵字模（24 字符集，最小两两海明距离 6 bit）。
+    const SXSY_CAPTCHA_GLYPHS = Object.entries({
+        '2': '3c66c303060c183060ff',
+        '3': '7cc603061c060303c67c',
+        '4': '060e1e3666c6ff060606',
+        '6': '3c66c2c0dce6c3c3663c',
+        '7': 'ff0303060c183060c0c0',
+        '8': '3c66c3663c66c3c3663c',
+        '9': '3c66c3c3673b0343663c',
+        B: 'fcc6c3c6fcc6c3c3c6fc',
+        C: '3e63c1c0c0c0c0c1633e',
+        E: 'fec0c0c0fcc0c0c0c0fe',
+        F: 'ffc0c0c0fcc0c0c0c0c0',
+        G: '3e63c0c0c0c7c3c3633e',
+        H: 'c3c3c3c3ffc3c3c3c3c3',
+        J: '3c0c0c0c0c0c0c8cd870',
+        K: 'c3c6ccd8f0f0d8ccc6c3',
+        M: 'c3e7ffdbdbdbc3c3c3c3',
+        P: 'fec3c3c3fec0c0c0c0c0',
+        Q: '3c66c3c3c3c3dbcf663d',
+        R: 'fec3c3c3fef8ccc6c3c3',
+        T: 'ff181818181818181818',
+        V: 'c3c3c36666663c3c1818',
+        W: 'c3c3c3c3dbdbdbffe7c3',
+        X: 'c3c3663c18183c66c3c3',
+        Y: 'c3c3663c181818181818'
+    }).map(([char, hex]) => [char, BigInt('0x' + hex)]);
+
+    function isSxsySignPage(href = location.href) {
+        return /(?:^https?:\/\/(?:www\.)?sxsy31\.com)?\/plugin\.php\?(?:[^#]*&)?id=sx_signin(?::|%3A)index(?:[&#]|$)/i.test(String(href || ''));
+    }
+
+    function isSxsyLoginHtml(html) {
+        const text = String(html || '');
+        if (!text || /member\.php\?mod=logging(?:&amp;|&)action=logout/i.test(text)) return false;
+        return /member\.php\?mod=logging(?:&amp;|&)action=login|name=["']?(?:username|password)["']?|id=["']?lsform["']?|您需要先登录|请先登录(?:才能|后)/i.test(text);
+    }
+
+    function parseSxsySigninPage(html) {
+        const source = String(html || '');
+        const match = source.match(/window\.SIGNIN\s*=\s*\{/);
+        if (!match) return null;
+        const start = match.index + match[0].length - 1;
+        let depth = 0;
+        let inString = false;
+        let escaped = false;
+        for (let i = start; i < source.length; i++) {
+            const char = source[i];
+            if (inString) {
+                if (escaped) escaped = false;
+                else if (char === '\\') escaped = true;
+                else if (char === '"') inString = false;
+            } else if (char === '"') inString = true;
+            else if (char === '{') depth++;
+            else if (char === '}' && --depth === 0) {
+                try {
+                    const parsed = JSON.parse(source.slice(start, i + 1));
+                    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+                } catch (err) { return null; }
+            }
+        }
+        return null;
+    }
+
+    function validateSxsySigninData(signin, html = '') {
+        if (!signin) {
+            if (isSxsyLoginHtml(html)) throw signRequestError('login', '尚香书苑需要先登录账号');
+            throw signRequestError('adaptation', '尚香书苑签到页未识别到签到数据，站点可能已改版');
+        }
+        if ((signin.uid !== undefined && Number(signin.uid) <= 0) || signin.isLogin === 0 || signin.login === 0 || signin.logged === 0 ||
+            (Number(signin.signed) !== 1 && !signin.formhash && isSxsyLoginHtml(html))) {
+            throw signRequestError('login', '尚香书苑需要先登录账号');
+        }
+        return signin;
+    }
+
+    function readCurrentPageSxsySignin() {
+        if (!isCurrentPageForSite('sxsy') || !isSxsySignPage()) return null;
+        const html = document.documentElement?.innerHTML || document.body?.innerHTML || '';
+        const parsed = parseSxsySigninPage(html);
+        if (parsed) return validateSxsySigninData(parsed, html);
+        try {
+            const live = unsafeWindow?.SIGNIN;
+            if (live && typeof live === 'object' && !Array.isArray(live) && (live.signed !== undefined || live.ajax || live.formhash)) {
+                return validateSxsySigninData({
+                    signed: live.signed,
+                    ajax: live.ajax,
+                    formhash: live.formhash,
+                    captchaUrl: live.captchaUrl,
+                    creditTitle: live.creditTitle,
+                    ...(live.uid !== undefined ? { uid: live.uid } : {})
+                }, html);
+            }
+        } catch (err) {
+            if (err?.reasonCode) throw err;
+        }
+        if (isSxsyLoginHtml(html)) throw signRequestError('login', '尚香书苑需要先登录账号');
+        return null;
+    }
+
+    function syncSxsyPageSignedState() {
+        if (!isCurrentPageForSite('sxsy')) return;
+        try {
+            if (unsafeWindow?.SIGNIN && typeof unsafeWindow.SIGNIN === 'object') unsafeWindow.SIGNIN.signed = 1;
+        } catch (err) { /* 页面上下文只读时忽略。 */ }
+    }
+
+    function sxsyPaethPredictor(a, b, c) {
+        const p = a + b - c;
+        const pa = Math.abs(p - a);
+        const pb = Math.abs(p - b);
+        const pc = Math.abs(p - c);
+        if (pa <= pb && pa <= pc) return a;
+        return pb <= pc ? b : c;
+    }
+
+    async function inflateSxsyZlibChunks(chunks) {
+        const Decompressor = typeof DecompressionStream === 'function'
+            ? DecompressionStream
+            : (typeof unsafeWindow !== 'undefined' && typeof unsafeWindow.DecompressionStream === 'function' ? unsafeWindow.DecompressionStream : null);
+        if (!Decompressor) return null;
+        try {
+            const ds = new Decompressor('deflate');
+            const writer = ds.writable.getWriter();
+            const reader = ds.readable.getReader();
+            const writePromise = (async () => {
+                for (const chunk of chunks) await writer.write(chunk);
+                await writer.close();
+            })().catch(() => {});
+            const out = [];
+            let total = 0;
+            while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                total += value.byteLength;
+                if (total > 2 * 1024 * 1024) { await reader.cancel().catch(() => {}); return null; }
+                out.push(value);
+            }
+            await writePromise;
+            const merged = new Uint8Array(total);
+            let offset = 0;
+            for (const part of out) { merged.set(part, offset); offset += part.byteLength; }
+            return merged;
+        } catch (err) {
+            return null;
+        }
+    }
+
+    async function decodeSxsyPng(bytes) {
+        if (!bytes || bytes.length < 33 || bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47) return null;
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        let width = 0, height = 0, bitDepth = 0, colorType = 0, interlace = 0, palette = null;
+        const idatParts = [];
+        for (let offset = 8; offset + 8 <= bytes.length;) {
+            const length = view.getUint32(offset);
+            const type = String.fromCharCode(bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]);
+            const start = offset + 8;
+            const end = start + length;
+            if (end + 4 > bytes.length) return null;
+            if (type === 'IHDR' && length >= 13) {
+                width = view.getUint32(start);
+                height = view.getUint32(start + 4);
+                bitDepth = bytes[start + 8];
+                colorType = bytes[start + 9];
+                interlace = bytes[start + 12];
+            } else if (type === 'PLTE') {
+                palette = bytes.subarray(start, end);
+            } else if (type === 'IDAT') {
+                idatParts.push(bytes.subarray(start, end));
+            } else if (type === 'IEND') {
+                break;
+            }
+            offset = end + 4;
+        }
+        const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[colorType];
+        if (!width || !height || width > 512 || height > 256 || bitDepth !== 8 || interlace !== 0 || !channels || !idatParts.length) return null;
+        if (colorType === 3 && !palette) return null;
+        const raw = await inflateSxsyZlibChunks(idatParts);
+        const stride = width * channels;
+        if (!raw || raw.length < height * (stride + 1)) return null;
+        const recon = new Uint8Array(height * stride);
+        for (let y = 0; y < height; y++) {
+            const filter = raw[y * (stride + 1)];
+            const srcRow = y * (stride + 1) + 1;
+            const dstRow = y * stride;
+            for (let i = 0; i < stride; i++) {
+                const x = raw[srcRow + i];
+                const a = i >= channels ? recon[dstRow + i - channels] : 0;
+                const b = y > 0 ? recon[dstRow - stride + i] : 0;
+                const c = y > 0 && i >= channels ? recon[dstRow - stride + i - channels] : 0;
+                const value = filter === 0 ? x : filter === 1 ? x + a : filter === 2 ? x + b : filter === 3 ? x + ((a + b) >> 1) : filter === 4 ? x + sxsyPaethPredictor(a, b, c) : NaN;
+                if (Number.isNaN(value)) return null;
+                recon[dstRow + i] = value & 0xff;
+            }
+        }
+        const rgba = new Uint8Array(width * height * 4);
+        for (let i = 0, p = 0; i < width * height; i++, p += 4) {
+            const s = i * channels;
+            if (colorType === 2) {
+                rgba[p] = recon[s]; rgba[p + 1] = recon[s + 1]; rgba[p + 2] = recon[s + 2]; rgba[p + 3] = 255;
+            } else if (colorType === 6) {
+                rgba[p] = recon[s]; rgba[p + 1] = recon[s + 1]; rgba[p + 2] = recon[s + 2]; rgba[p + 3] = recon[s + 3];
+            } else if (colorType === 3) {
+                const k = recon[s] * 3;
+                rgba[p] = palette[k] || 0; rgba[p + 1] = palette[k + 1] || 0; rgba[p + 2] = palette[k + 2] || 0; rgba[p + 3] = 255;
+            } else {
+                rgba[p] = rgba[p + 1] = rgba[p + 2] = recon[s];
+                rgba[p + 3] = colorType === 4 ? recon[s + 1] : 255;
+            }
+        }
+        return { width, height, data: rgba };
+    }
+
+    async function readSxsyCaptchaPixels(buffer) {
+        const bytes = toUint8Bytes(buffer);
+        if (!bytes || !bytes.byteLength) throw signRequestError('adaptation', '验证码响应为空');
+        const decodedPng = await decodeSxsyPng(bytes);
+        if (decodedPng) return decodedPng;
+        if (typeof createImageBitmap === 'function') {
+            const blob = new Blob([bytes]);
+            let bitmap = null;
+            try {
+                try { bitmap = await createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }); }
+                catch (err) { bitmap = await createImageBitmap(blob); }
+                const canvas = typeof OffscreenCanvas === 'function'
+                    ? new OffscreenCanvas(bitmap.width, bitmap.height)
+                    : document.createElement('canvas');
+                canvas.width = bitmap.width;
+                canvas.height = bitmap.height;
+                const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                if (ctx) {
+                    ctx.imageSmoothingEnabled = false;
+                    ctx.drawImage(bitmap, 0, 0);
+                    return { width: bitmap.width, height: bitmap.height, data: ctx.getImageData(0, 0, bitmap.width, bitmap.height).data };
+                }
+            } catch (err) { /* 非图片内容继续检测是否为登录页回包。 */ }
+            finally { bitmap?.close?.(); }
+        }
+        const preview = decodeDebugArrayBuffer(bytes.subarray(0, 4096));
+        if (isSxsyLoginHtml(preview)) throw signRequestError('login', '尚香书苑需要先登录账号');
+        throw signRequestError('adaptation', '验证码图片解析失败');
+    }
+
+    function countSxsyGlyphDiffBits(value) {
+        let bits = value;
+        let count = 0;
+        while (bits) { bits &= bits - 1n; count++; }
+        return count;
+    }
+
+    function matchSxsyGlyphFromMask(width, height, isForeground) {
+        let minX = width, maxX = -1, minY = height, maxY = -1;
+        for (let y = 0; y < height; y++) {
+            for (let x = 0; x < width; x++) {
+                if (!isForeground(x, y)) continue;
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+        }
+        const boxW = maxX - minX + 1;
+        const boxH = maxY - minY + 1;
+        if (maxX < 0 || boxH < 18 || boxH > 22 || boxW < 10 || boxW > 18) return '';
+        let signature = 0n;
+        for (let row = 0; row < 10; row++) {
+            for (let col = 0; col < 8; col++) {
+                let hits = 0;
+                for (let dy = 0; dy < 2; dy++) {
+                    const py = minY + row * 2 + dy;
+                    if (py > maxY) continue;
+                    for (let dx = 0; dx < 2; dx++) {
+                        const px = minX + col * 2 + dx;
+                        if (px <= maxX && isForeground(px, py)) hits++;
+                    }
+                }
+                signature = (signature << 1n) | (hits >= 2 ? 1n : 0n);
+            }
+        }
+        let bestChar = '';
+        let bestDist = 81;
+        let secondDist = 81;
+        for (const [char, glyph] of SXSY_CAPTCHA_GLYPHS) {
+            const dist = countSxsyGlyphDiffBits(signature ^ glyph);
+            if (dist < bestDist) {
+                secondDist = bestDist;
+                bestDist = dist;
+                bestChar = char;
+            } else if (dist < secondDist) {
+                secondDist = dist;
+            }
+        }
+        return bestDist <= 2 && secondDist - bestDist >= 2 ? bestChar : '';
+    }
+
+    function decodeSxsyPixelsToCode(width, height, data) {
+        let code = '';
+        for (const [cr, cg, cb] of SXSY_CAPTCHA_SLOT_COLORS) {
+            const char = matchSxsyGlyphFromMask(width, height, (x, y) => {
+                const p = (y * width + x) * 4;
+                return data[p + 3] >= 128 &&
+                    Math.abs(data[p] - cr) <= 24 &&
+                    Math.abs(data[p + 1] - cg) <= 24 &&
+                    Math.abs(data[p + 2] - cb) <= 24;
+            });
+            if (!char) { code = ''; break; }
+            code += char;
+        }
+        if (code.length === 4) return code;
+
+        // 站点调整字符配色但保持 4 槽位点阵字模时，按各槽位高饱和主导色兜底提取。
+        let fallback = '';
+        for (let slot = 0; slot < 4; slot++) {
+            const x0 = Math.max(0, Math.floor(slot * width / 4) - 2);
+            const x1 = Math.min(width - 1, Math.ceil((slot + 1) * width / 4) + 2);
+            const buckets = new Map();
+            for (let y = 0; y < height; y++) {
+                for (let x = x0; x <= x1; x++) {
+                    const p = (y * width + x) * 4;
+                    if (data[p + 3] < 128) continue;
+                    const r = data[p], g = data[p + 1], b = data[p + 2];
+                    const max = Math.max(r, g, b), min = Math.min(r, g, b);
+                    if (max - min < 65 && max > 110) continue;
+                    const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+                    const bucket = buckets.get(key) || { count: 0, r: 0, g: 0, b: 0 };
+                    bucket.count++; bucket.r += r; bucket.g += g; bucket.b += b;
+                    buckets.set(key, bucket);
+                }
+            }
+            const dominant = [...buckets.values()].sort((a, b) => b.count - a.count)[0];
+            if (!dominant || dominant.count < 40) return '';
+            const cr = Math.round(dominant.r / dominant.count);
+            const cg = Math.round(dominant.g / dominant.count);
+            const cb = Math.round(dominant.b / dominant.count);
+            const char = matchSxsyGlyphFromMask(width, height, (x, y) => {
+                if (x < x0 || x > x1) return false;
+                const p = (y * width + x) * 4;
+                return data[p + 3] >= 128 &&
+                    Math.abs(data[p] - cr) <= 24 &&
+                    Math.abs(data[p + 1] - cg) <= 24 &&
+                    Math.abs(data[p + 2] - cb) <= 24;
+            });
+            if (!char) return '';
+            fallback += char;
+        }
+        return fallback;
+    }
+
+    async function recognizeSxsyCaptcha(buffer) {
+        const { width, height, data } = await readSxsyCaptchaPixels(buffer);
+        const code = decodeSxsyPixelsToCode(width, height, data);
+        console.log(`[尚香书苑] 验证码识别结果：${code || '(未匹配，将重试)'}`);
+        return code;
+    }
+
+    async function runSxsyApiSign(debugContext, checkOnly = false) {
+        const { completeSign, recordTargetStatus } = taskActions(debugContext);
+        const basePageUrl = isCurrentPageForSite('sxsy') ? new URL('/plugin.php?id=sx_signin:index', location.origin).href : SXSY_SIGN_PAGE;
+        const baseOrigin = new URL(basePageUrl).origin;
+        const readSigninPage = async () => {
+            const page = await gmRequest({
+                url: basePageUrl,
+                debugContext,
+                headers: { 'Cache-Control': 'no-cache', Accept: 'text/html,application/xhtml+xml' }
+            });
+            const html = page.responseText || '';
+            return validateSxsySigninData(parseSxsySigninPage(html), html);
+        };
+
+        let signin = (!checkOnly && readCurrentPageSxsySignin()) || await readSigninPage();
+        if (Number(signin.signed) === 1) {
+            syncSxsyPageSignedState();
+            return completeSign('sxsy', '签到页显示今日已签到');
+        }
+        if (checkOnly) { debugContext.unsignedConfirmed = true; return false; }
+        if (!signin.ajax || !signin.formhash) throw signRequestError('adaptation', '尚香书苑签到数据缺少接口地址或 formhash');
+
+        let lastFailure = '';
+        for (let attempt = 1; attempt <= SXSY_CAPTCHA_ATTEMPTS; attempt++) {
+            if (!isOperationCurrent(debugContext.operation)) throw signRequestError('cancelled', '本次任务已重置');
+            recordTargetStatus('sxsy', 'running', { stage: 'captcha', message: `正在自动识别签到验证码（第 ${attempt}/${SXSY_CAPTCHA_ATTEMPTS} 次）` });
+            const ajaxUrl = new URL(String(signin.ajax), basePageUrl).href;
+            const captchaUrl = new URL(String(signin.captchaUrl || '/plugin.php?id=sx_signin:captcha'), basePageUrl);
+            captchaUrl.searchParams.set('t', `${Date.now()}_${attempt}`);
+            const captchaResponse = await gmRequest({
+                url: captchaUrl.href,
+                responseType: 'arraybuffer',
+                headers: { 'Cache-Control': 'no-cache', Accept: 'image/png,image/*;q=0.8,*/*;q=0.5' },
+                debugContext
+            });
+            let code = '';
+            try { code = await recognizeSxsyCaptcha(captchaResponse.response); }
+            catch (err) {
+                if (err?.reasonCode === 'login') throw err;
+                lastFailure = stringifyDebugError(err);
+                console.log('[尚香书苑] 验证码识别异常', err);
+                continue;
+            }
+            if (!code) {
+                lastFailure = '验证码字模未匹配';
+                continue;
+            }
+
+            const body = new URLSearchParams();
+            body.set('op', 'signin');
+            body.set('formhash', String(signin.formhash));
+            body.set('seccode', code);
+            const submitResponse = await gmRequest({
+                method: 'POST',
+                url: ajaxUrl,
+                headers: {
+                    Accept: 'application/json, text/javascript, */*; q=0.01',
+                    'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    Referer: basePageUrl,
+                    Origin: baseOrigin
+                },
+                data: body.toString(),
+                debugContext
+            });
+            const responseText = submitResponse.responseText || '';
+            let payload;
+            try { payload = JSON.parse(responseText); }
+            catch (err) {
+                if (isSxsyLoginHtml(responseText)) {
+                    debugContext.submitted = false;
+                    throw signRequestError('login', '尚香书苑需要先登录账号');
+                }
+                throw signRequestError('adaptation', '尚香书苑签到接口未返回有效 JSON，请检查站点状态');
+            }
+            const resultCode = Number(payload?.code);
+            const resultMsg = String(payload?.msg || '');
+            if (resultCode === 0) {
+                const data = payload.data || {};
+                const parts = [];
+                if (data.credit !== undefined && data.credit !== null && data.credit !== '') parts.push(`奖励 ${data.credit}${signin.creditTitle || ''}`);
+                if (data.streak !== undefined && data.streak !== null && data.streak !== '') parts.push(`连续 ${data.streak} 天`);
+                if (data.total !== undefined && data.total !== null && data.total !== '') parts.push(`累计 ${data.total} 天`);
+                syncSxsyPageSignedState();
+                return completeSign('sxsy', `签到成功${parts.length ? '：' + parts.join('，') : ''}`, CLOSE_PAGE_AFTER_SIGN_ACTION);
+            }
+            if (resultCode === 2) {
+                syncSxsyPageSignedState();
+                return completeSign('sxsy', resultMsg || '接口返回今日已签到', CLOSE_PAGE_AFTER_SIGN_ACTION);
+            }
+            // 接口已明确返回业务拒绝，清除在途提交标记，避免后续重试或错误消息被未确认回包分支覆盖。
+            debugContext.submitted = false;
+            if (/请先登录|需要先登录|尚未登录|未登录/.test(resultMsg)) {
+                throw signRequestError('login', '尚香书苑需要先登录账号');
+            }
+            if (resultCode === 11) {
+                lastFailure = resultMsg || '验证码错误';
+                console.log('[尚香书苑] 验证码未通过，重新获取后重试', lastFailure);
+                continue;
+            }
+            if (resultCode === 8) {
+                signin = await readSigninPage();
+                if (Number(signin.signed) === 1) {
+                    syncSxsyPageSignedState();
+                    return completeSign('sxsy', '签到页显示今日已签到', CLOSE_PAGE_AFTER_SIGN_ACTION);
+                }
+                if (!signin.ajax || !signin.formhash) throw signRequestError('adaptation', '尚香书苑签到数据缺少接口地址或 formhash');
+                lastFailure = resultMsg || '站点要求刷新签到状态';
+                continue;
+            }
+            throw signRequestError('adaptation', `尚香书苑签到接口返回未识别结果：${resultMsg || `code=${payload?.code ?? '?'}`}`);
+        }
+        recordTargetStatus('sxsy', 'failed', {
+            stage: 'captcha',
+            reasonCode: 'captcha',
+            message: `已连续 ${SXSY_CAPTCHA_ATTEMPTS} 次未通过图形验证码${lastFailure ? `（${lastFailure}）` : ''}，可稍后重试`
+        });
+        return false;
+    }
+
     // ================== 各站点签到策略配置 ==================
 
     const siteConfigs = [
@@ -3687,6 +4191,21 @@
             async run(debugContext) {
                 const { completeSign, recordTargetStatus } = taskActions(debugContext);
                 return await runSehuatangPageSign(debugContext);
+            }
+        },
+        {
+            name: "尚香书苑",
+            matches: ["sxsy31.com"],
+            key: "sxsy",
+            dashboard: {
+                url: "https://sxsy31.com/plugin.php?id=sx_signin:index",
+                openMode: "background",
+                resultMode: "script",
+                note: "支持控制台直签；签到图形验证码本地自动识别"
+            },
+            directRun: runSxsyApiSign,
+            async run(debugContext) {
+                return await runSxsyApiSign(debugContext);
             }
         }
     ];

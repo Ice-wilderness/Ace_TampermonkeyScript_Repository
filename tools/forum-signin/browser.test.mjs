@@ -143,7 +143,7 @@ try {
     await evaluate(ui, 'refreshDashboardData()');
     assert.equal(await attentionRow.evaluate(node => node.closest('details.bbs-sign-section').dataset.group), 'completed', '操作完成后移入正确分组');
     assert.equal(await ui.locator('[data-group="attention"] .bbs-sign-section-count').textContent(), '1', '分组计数仅保留仍需登录的 South-Plus');
-    assert.equal(await ui.locator('[role="progressbar"]').getAttribute('aria-valuenow'), String(Math.round(4 / 17 * 100)));
+    assert.equal(await ui.locator('[role="progressbar"]').getAttribute('aria-valuenow'), String(Math.round(4 / 18 * 100)));
     await evaluate(ui, 'stopStateSynchronization()');
     await ui.close();
     console.log('通过：浏览器搜索/中文组合输入/节点与焦点、配置草稿、折叠、样式防重、关闭不重开、五列统计/空态/进度及390px窄屏菜单与布局。');
@@ -583,6 +583,26 @@ try {
         else await runSite(page, key);
         assert.equal(await result(page, key), 'success', key); verified.push(key); await page.close();
     }
+    const sxsyPage = await pageFor(
+        'https://sxsy31.com/plugin.php?id=sx_signin:index',
+        '<script>window.SIGNIN={"signed":0,"ajax":"/plugin.php?id=sx_signin:ajax","captchaUrl":"/plugin.php?id=sx_signin:captcha","formhash":"SIGN_SECRET","creditTitle":"香币"};</script>'
+    );
+    await sxsyPage.evaluate(() => {
+        window.SIGNIN = { signed: 0, ajax: '/plugin.php?id=sx_signin:ajax', captchaUrl: '/plugin.php?id=sx_signin:captcha', formhash: 'SIGN_SECRET', creditTitle: '香币' };
+        const bin = atob('iVBORw0KGgoAAAANSUhEUgAAAHgAAAAoCAIAAAC6iKlyAAABjklEQVR42u2bvQ3CMBCFbxYaFmAEBmESRqBmCdiEmoKKhhlANBRIVgROcvb9+CdPugpFTu57zxf7Yuj5es/G5XrnXIaYCHK708LVorYet121aIFeK5IvwWs++VJV1DpWi+A1gO5KLYLXfPKl5qg1qhYts5763xc12kkt4o/y2K+iUSrP9XkXQnJNdY7OAG06QzsEPYZV4uvN8RYNvlq6oA/bU1J0CNrH0Uagg0soD/FwlFTcY1hTcfuXDkNHcyAKQQfNAVoNNAelVgGxeA0CtA7o2TVS1aCHT5/30qvB0XzEY2qlgY6OouvoVK/VBrrS0iFZ3qWCzts9yREvDrSKl7P3usTvb/B/4W9SVArLD1YjxLZb8AzQE5oDtGjzbbG8kyzyJKC/LtFFDNBWXo7O6eSm0nAUrS6HRQGpoVwU694BtELj37979z9DJaDtEMdBT6wZagOt4uiQrzdot6+W8sa/bkhAc/IllVEyYha084mAJh2Nc3g411FMLcL/U1pyNM7htVQ6+laLUE997vsBjChqFurjFcAAAAAASUVORK5CYII=');
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        __responses.push(
+            { response: bytes.buffer, responseHeaders: 'content-type: image/png' },
+            { responseText: JSON.stringify({ code: 0, data: { credit: 5, streak: 2, total: 9 } }) }
+        );
+    });
+    await runSite(sxsyPage, 'sxsy');
+    assert.equal(await result(sxsyPage, 'sxsy'), 'success', 'sxsy');
+    assert.equal(await sxsyPage.evaluate(() => __requests.length), 2, '签到页内直接复用页面 SIGNIN 数据，省去冗余取页');
+    assert.equal(await sxsyPage.evaluate(() => window.SIGNIN.signed), 1, '签到成功后同步页面 SIGNIN 状态');
+    verified.push('sxsy');
+    await sxsyPage.close();
     const sijisheReload = await pageFor('https://www.limestart.cn/');
     await evaluate(sijisheReload, "for (const target of getBuiltInTargets()) updateBuiltInTargetSetting(target.id,{enabled:target.id==='sijishe'}); showDashboard()");
     await sijisheReload.evaluate(() => { __responses.push(
@@ -1116,16 +1136,17 @@ try {
         ['laowang', 'https://laowang.vip/', '<div>其他用户已签到</div>', null, null],
         ['galGameXNew', 'https://www.galgamex.net/', '<button>今日已完成</button><div>签到成功指南</div>', null, null],
         ['soushuba', 'https://nyt6y.bew2459m.com/', '<form id="lsform">登录</form>', null, null],
-        ['sehuatang', 'https://sehuatang.org/forum.php', '<div>尚未回复</div>', null, null]
+        ['sehuatang', 'https://sehuatang.org/forum.php', '<div>尚未回复</div>', null, null],
+        ['sxsy', 'https://sxsy31.com/plugin.php?id=sx_signin:index', '', '<script>window.SIGNIN={"signed":0,"ajax":"/plugin.php?id=sx_signin:ajax","formhash":"SIGN_SECRET"};</script>', null]
     ]) {
         const page = await pageFor(url, html);
         await page.evaluate(({ gm, payload }) => { if (location.hostname.includes('uu-gg')) window.discuz_uid = 7; if (gm) { if (location.hostname === 'sjsdd.com') __fetchResponses.push({ text: gm, headers: { 'Content-Type': 'text/html' } }); else __responses.push({ responseText: gm }); } if (payload) __fetchResponses.push({ text: JSON.stringify(payload) }); if (location.hostname.includes('vikacg')) localStorage.setItem('token', 'x'.repeat(80)); }, { gm, payload });
         const checked = await evaluate(page, `siteConfigs.find(s=>s.key===${JSON.stringify(key)}).check(startSignDebugCapture(${JSON.stringify(key)},'只读样例','check'))`);
         assert.notEqual(checked.outcome, 'success', key + '未签/无证据不能成功');
         const requests = await page.evaluate(() => __requests);
-        assert.ok(!requests.some(item => /ok=3|operation=qiandao|type=goSign|userMission|actions=job|mission\/fast/.test(item.url)), key + '只读不产生签到请求');
+        assert.ok(!requests.some(item => /ok=3|operation=qiandao|type=goSign|userMission|actions=job|mission\/fast|sx_signin:(?:ajax|captcha)/.test(item.url)), key + '只读不产生签到请求');
         await page.close();
     }
-    assert.equal(new Set(verified).size, 17);
-    console.log('通过：17站隔离样例；SS新版完整引擎、CKEditor异步写入/隐藏字段同步/可用按钮、40页一次本人过滤、次日作者过滤404继续首次提交/待确认不重发/权限验证不放行、刷新重试上限；青葱寻宝、老王验证后提交、显式复查、维咔令牌/Cookie回退、GBK及跨跳转关联。');
+    assert.equal(new Set(verified).size, 18);
+    console.log('通过：18站隔离样例；SS新版完整引擎、CKEditor异步写入/隐藏字段同步/可用按钮、40页一次本人过滤、次日作者过滤404继续首次提交/待确认不重发/权限验证不放行、刷新重试上限；青葱寻宝、老王验证后提交、显式复查、维咔令牌/Cookie回退、尚香书苑本地像素字模识别、GBK及跨跳转关联。');
 } finally { await context.close(); await browser.close(); }
